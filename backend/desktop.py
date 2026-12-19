@@ -11,6 +11,9 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import logging
+import os
 import socket
 import sys
 import threading
@@ -24,6 +27,29 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 APP_TITLE = "调试工具 UltimateToolWeb"
+
+
+def _ensure_streams() -> None:
+    """窗口模式（PyInstaller console=False）下 stdout/stderr 为 None，
+    uvicorn 配置日志时会调用 isatty() 导致启动崩溃，这里重定向到日志文件。"""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    stream = None
+    try:
+        data_dir = Path(os.environ.get("UTW_DATA_DIR") or (Path.home() / ".ultimatetoolweb"))
+        data_dir.mkdir(parents=True, exist_ok=True)
+        stream = open(data_dir / "desktop.log", "a", encoding="utf-8", buffering=1)
+    except Exception:
+        try:
+            stream = open(os.devnull, "w", encoding="utf-8")
+        except Exception:
+            import io
+
+            stream = io.StringIO()
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
 
 
 def _free_port() -> int:
@@ -50,13 +76,25 @@ def main() -> int:
     parser.add_argument("--no-window", action="store_true", help="不打开桌面窗口，仅启动服务")
     args = parser.parse_args()
 
+    _ensure_streams()
+
     port = args.port or _free_port()
     url = f"http://127.0.0.1:{port}/"
 
     import uvicorn
     from main import app
 
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
+    log_config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    for name, fmt in log_config.get("formatters", {}).items():
+        fmt["use_colors"] = False
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        access_log=False,
+        log_config=log_config,
+    )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, name="uvicorn", daemon=True)
     thread.start()
