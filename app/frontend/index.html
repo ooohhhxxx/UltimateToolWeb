@@ -1,0 +1,1013 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>调试工具 · 前端界面原型 v1</title>
+<style>
+:root{
+  --bg:#f4f7fb; --card:#fff; --border:#e2e8f0; --border2:#cbd5e1;
+  --text:#0f172a; --muted:#64748b; --faint:#94a3b8;
+  --accent:#2563eb; --accent-lt:#e8f0fe; --accent-dk:#1d4ed8;
+  --term:#1b2029; --term-bar:#232a36; --term-fg:#c9d3e0; --term-ok:#7dd3a0;
+  --ok:#16a34a; --danger:#dc2626; --warn:#d97706;
+  --stripe:#f8fafc; --head:#f1f5f9;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;font-size:13px;color:var(--text);background:var(--bg);overflow:hidden}
+button,input,select,textarea{font-family:inherit;font-size:13px;color:inherit}
+button{cursor:pointer}
+svg{display:block}
+.hidden{display:none!important}
+
+.app{display:flex;height:100vh}
+.nav{width:184px;flex:0 0 184px;background:#fff;border-right:1px solid var(--border);display:flex;flex-direction:column}
+.brand{height:60px;display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:1px solid var(--border)}
+.brand-mark{width:26px;height:26px;border-radius:8px;background:var(--accent);display:grid;place-items:center;color:#fff;font-weight:600;font-size:14px}
+.brand-txt{font-weight:600;font-size:14px;letter-spacing:.2px}
+.brand-sub{font-size:11px;color:var(--faint);margin-top:1px}
+.nav-label{font-size:11px;color:var(--faint);padding:16px 18px 6px}
+.nav-item{display:flex;align-items:center;gap:11px;height:40px;margin:2px 10px;padding:0 12px;border-radius:9px;color:#475569;border:0;background:transparent;width:calc(100% - 20px);text-align:left;transition:background .15s,color .15s}
+.nav-item svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:0 0 18px}
+.nav-item:hover{background:var(--stripe);color:var(--text)}
+.nav-item.active{background:var(--accent-lt);color:var(--accent-dk);font-weight:600}
+.nav-foot{margin-top:auto;padding:14px 18px;border-top:1px solid var(--border);font-size:11px;color:var(--faint);line-height:1.7}
+
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.topbar{height:60px;flex:0 0 60px;background:#fff;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:14px;padding:0 20px}
+.topbar h1{font-size:15px;font-weight:600;margin:0}
+.topbar .sub{font-size:11px;color:var(--faint);margin-top:2px}
+.top-spacer{flex:1}
+.pill{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 11px;border-radius:13px;background:#eaf7ef;color:#15803d;font-size:11px;font-weight:600}
+.pill.off{background:#f1f5f9;color:var(--muted)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.pill.off .dot{background:var(--faint)}
+
+.btn{height:32px;padding:0 13px;border-radius:7px;border:1px solid var(--border2);background:#fff;color:#334155;font-size:12px;display:inline-flex;align-items:center;gap:6px;transition:all .15s;white-space:nowrap}
+.btn:hover{border-color:var(--accent);color:var(--accent);background:#f8fbff}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn.primary:hover{background:var(--accent-dk);color:#fff}
+.btn.danger{color:var(--danger)}
+.btn.danger:hover{border-color:var(--danger);color:var(--danger);background:#fff5f5}
+.btn.sm{height:27px;padding:0 10px;font-size:11px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+
+.page{flex:1;min-height:0;overflow:auto;padding:16px 20px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:11px}
+.card-hd{height:40px;padding:0 14px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border);font-weight:600;font-size:12.5px}
+.card-hd .sp{flex:1}
+.card-bd{padding:14px}
+.inp,select.inp,textarea.inp{border:1px solid var(--border2);border-radius:7px;background:#fff;padding:0 10px;height:32px;outline:none;transition:border-color .15s,box-shadow .15s}
+.inp:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.1)}
+textarea.inp{height:auto;padding:9px 10px;resize:none;line-height:1.6}
+label.fld{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);white-space:nowrap}
+label.fld .inp{flex:1;min-width:0}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.muted{color:var(--muted)}
+.faint{color:var(--faint)}
+
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{background:var(--head);text-align:left;font-weight:600;color:#475569;height:32px;padding:0 10px;border-bottom:1px solid var(--border)}
+td{height:32px;padding:0 10px;border-bottom:1px solid #f1f5f9}
+tbody tr:nth-child(even){background:var(--stripe)}
+tbody tr:hover{background:#f1f6ff}
+tbody tr.sel td{background:var(--accent-lt);color:var(--text)}
+tbody tr.changed td{background:#fff4ce;transition:background .35s}
+tbody tr{cursor:default}
+tbody tr.clickable{cursor:pointer}
+td.dir{color:var(--accent-dk);font-weight:600}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+
+.tabs{display:flex;gap:6px;align-items:center;margin-bottom:12px}
+.tab{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--border);background:#fff;font-size:12px;color:var(--muted)}
+.tab.active{border-color:#c7d7f5;background:var(--accent-lt);color:var(--accent-dk);font-weight:600}
+.tab .x{border:0;background:transparent;color:var(--faint);font-size:15px;line-height:1;padding:0 2px}
+.tab .x:hover{color:var(--danger)}
+
+.ssh-grid{display:grid;grid-template-columns:206px minmax(0,1fr);gap:14px;height:100%}
+.rec-list{display:flex;flex-direction:column;gap:6px;padding:10px}
+.rec{display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px solid transparent;border-radius:8px;cursor:pointer;position:relative}
+.rec .del{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:18px;height:18px;line-height:17px;text-align:center;border-radius:50%;color:#94a3b8;font-size:14px;opacity:0;transition:opacity .15s,background .15s;cursor:pointer}
+.rec:hover .del{opacity:1}
+.rec .del:hover{background:#fee2e2;color:#ef4444}
+.rec:hover{background:var(--stripe)}
+.rec.sel{background:var(--accent-lt);border-color:#c7d7f5}
+.rec .ico{width:28px;height:28px;border-radius:8px;background:#eef2ff;color:var(--accent-dk);display:grid;place-items:center;font-size:11px;font-weight:600;flex:0 0 28px}
+.rec .h{font-size:12px;font-weight:600}
+.rec .d{font-size:11px;color:var(--faint);margin-top:2px}
+.sess{display:flex;flex-direction:column;min-width:0;height:100%}
+.split{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;flex:1;min-height:0}
+
+.term{background:var(--term);border-radius:10px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.term-hd{height:34px;flex:0 0 34px;background:var(--term-bar);display:flex;align-items:center;gap:10px;padding:0 13px;color:#94a3b8;font-size:11px}
+.term-hd .sp{flex:1}
+.term-out{flex:1;overflow:auto;padding:12px 14px;font-family:Consolas,"Courier New",monospace;font-size:12px;line-height:1.75;color:var(--term-fg);white-space:pre-wrap;word-break:break-all}
+.term-out .ok{color:var(--term-ok)}
+.term-out .dim{color:#7c8ba3}
+.term-out .err{color:#f87171}
+.term-in{display:flex;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid #2a323f;font-family:Consolas,"Courier New",monospace;font-size:12px}
+.term-in span{color:var(--term-ok)}
+.term-in input{flex:1;background:transparent;border:0;outline:none;color:var(--term-fg);font-family:inherit;font-size:12px}
+
+.files{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.files .tools{padding:10px;display:flex;gap:7px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.files .tools .inp{flex:1;min-width:90px}
+.file-wrap{flex:1;overflow:auto}
+.progress{height:6px;border-radius:3px;background:#e8edf5;overflow:hidden;margin:8px 10px 0}
+.progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}
+.empty{padding:46px 20px;text-align:center;color:var(--faint);font-size:12px;line-height:1.8}
+
+.statusbar{height:30px;flex:0 0 30px;background:#fff;border-top:1px solid var(--border);display:flex;align-items:center;gap:14px;padding:0 20px;font-size:11px;color:var(--muted)}
+.statusbar .sp{flex:1}
+
+.mb-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:14px;height:100%}
+.mb-left .card-bd{flex-wrap:nowrap}
+.mb-left .card-bd label.fld{min-width:0}
+@media (max-width:1200px){.mb-grid{grid-template-columns:minmax(0,1fr) 300px}}
+.mb-left{display:flex;flex-direction:column;gap:12px;min-height:0}
+.log{background:var(--term);border-radius:10px;color:var(--term-fg);font-family:Consolas,monospace;font-size:11.5px;line-height:1.8;padding:12px 14px;overflow:auto;overflow-x:hidden;min-width:0;flex:1;white-space:pre-wrap;word-break:break-all}
+.log .t{color:#7c8ba3}
+.log .e{color:#f87171}
+.log .s{color:var(--term-ok)}
+
+.ser-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;height:calc(100% - 52px)}
+.ser-col{display:flex;flex-direction:column;min-height:0}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#475569;cursor:pointer;user-select:none}
+.chk input{accent-color:var(--accent);width:14px;height:14px}
+.stat{display:flex;gap:18px;padding:10px 14px;border-top:1px solid var(--border);font-size:11.5px;color:var(--muted)}
+.stat b{color:var(--text);font-variant-numeric:tabular-nums}
+
+.plug-grid{display:grid;grid-template-columns:252px minmax(0,1fr) 300px;gap:14px;height:100%}
+.plug-item{padding:11px 12px;border-radius:8px;border:1px solid transparent;cursor:pointer}
+.plug-item:hover{background:var(--stripe)}
+.plug-item.sel{background:var(--accent-lt);border-color:#c7d7f5}
+.plug-item .h{font-weight:600;font-size:12px}
+.plug-item .d{font-size:11px;color:var(--faint);margin-top:3px}
+.badge{display:inline-block;font-size:10px;padding:2px 7px;border-radius:10px;background:#eaf7ef;color:#15803d;margin-left:6px}
+.badge.off{background:#f1f5f9;color:var(--faint)}
+.act{padding:9px 12px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:12px}
+.act:hover{background:var(--stripe)}
+.act .d{font-size:11px;color:var(--faint);margin-top:2px}
+
+.set-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-content:start}
+.set-row{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid #f1f5f9}
+.set-row:last-child{border-bottom:0}
+.set-row .k{flex:1}
+.set-row .k b{display:block;font-size:12px;font-weight:600}
+.set-row .k span{display:block;font-size:11px;color:var(--faint);margin-top:2px}
+.sw{width:36px;height:20px;border-radius:10px;background:#cbd5e1;position:relative;transition:background .18s;flex:0 0 36px;border:0}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .18s}
+.sw.on{background:var(--accent)}
+.sw.on::after{left:18px}
+
+.toast-wrap{position:absolute;right:22px;bottom:44px;display:flex;flex-direction:column;gap:8px;z-index:50}
+.toast{background:#1e293b;color:#f1f5f9;padding:10px 14px;border-radius:9px;font-size:12px;box-shadow:0 6px 20px rgba(15,23,42,.18);animation:tin .2s ease-out;max-width:320px}
+.toast.ok{background:#14532d}
+.toast.err{background:#7f1d1d}
+@keyframes tin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+.modal-bg{position:absolute;inset:0;background:rgba(15,23,42,.38);display:grid;place-items:center;z-index:60}
+.modal{width:400px;background:#fff;border-radius:13px;overflow:hidden;box-shadow:0 20px 60px rgba(15,23,42,.25)}
+.modal h2{font-size:14px;margin:0;padding:16px 18px;border-bottom:1px solid var(--border)}
+.modal .body{padding:16px 18px;display:flex;flex-direction:column;gap:11px}
+.modal .body label{display:grid;grid-template-columns:70px 1fr;align-items:center;gap:10px;font-size:12px;color:var(--muted)}
+.modal .foot{display:flex;justify-content:flex-end;gap:9px;padding:13px 18px;border-top:1px solid var(--border);background:#fbfcfe}
+
+/* 可拖动分隔条：统一加到 SSH / Modbus / 串口三个主分栏 */
+.with-splitter{grid-template-columns:var(--split) 14px minmax(0,1fr);gap:0}
+.splitter{position:relative;cursor:col-resize;touch-action:none;user-select:none}
+.splitter::after{content:"";position:absolute;left:5px;top:50%;transform:translateY(-50%);width:4px;height:44px;border-radius:3px;background:#b6c2d4;transition:background .15s,height .15s}
+.splitter:hover::after,.splitter.dragging::after{background:var(--accent);height:64px}
+.splitter.dragging{background:rgba(37,99,235,.06)}
+#xterm{flex:1;min-height:0;padding:8px 10px;background:var(--term);overflow:hidden}
+#xterm .xterm{height:100%}
+#xterm .xterm-viewport{background:transparent!important}
+</style>
+<link rel="stylesheet" href="vendor/xterm.css">
+</head>
+<body>
+<div class="app">
+  <aside class="nav">
+    <div class="brand">
+      <div class="brand-mark">T</div>
+      <div><div class="brand-txt">调试工具</div><div class="brand-sub">SSH · Modbus · 串口</div></div>
+    </div>
+    <div class="nav-label">工作区</div>
+    <button class="nav-item active" data-page="ssh"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3z"/><path d="M6 8l3 2-3 2M11 12h3"/></svg>SSH 远程管理</button>
+    <button class="nav-item" data-page="modbus"><svg viewBox="0 0 20 20"><path d="M3 4h14v12H3zM3 8h14M8 8v8"/></svg>Modbus TCP</button>
+    <button class="nav-item" data-page="serial"><svg viewBox="0 0 20 20"><path d="M2 11h3l2-5 3 9 2-6 2 2h4"/></svg>串口调试</button>
+    <button class="nav-item" data-page="plugin"><svg viewBox="0 0 20 20"><path d="M7 3h6v3a2 2 0 104 0h0v4h-3M3 7h3v3a2 2 0 100 4v3h10v-3"/></svg>插件</button>
+    <button class="nav-item" data-page="settings"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.5 4.5l1.5 1.5M14 14l1.5 1.5M15.5 4.5L14 6M6 14l-1.5 1.5"/></svg>设置</button>
+    <div class="nav-foot">原型 v1 · 纯前端演示<br>所有数据均为模拟，不连接设备</div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div><h1 id="topTitle">SSH 远程管理</h1><div class="sub" id="topSub">多会话 · 终端 · 文件管理</div></div>
+      <div class="top-spacer"></div>
+      <span class="pill" id="connPill"><span class="dot"></span><span id="connText">已连接 10.128.92.4</span></span>
+      <button class="btn primary" id="btnNewHost">+ 新建主机</button>
+    </header>
+
+    <!-- SSH -->
+    <section class="page" id="page-ssh">
+      <div class="ssh-grid">
+        <div class="card">
+          <div class="card-hd">连接记录<span class="sp"></span><span class="faint" style="font-weight:400">3 台</span></div>
+          <div class="rec-list" id="recList">
+            <div class="rec sel"><div class="ico">A</div><div><div class="h">10.128.92.4</div><div class="d">root · 22 · 产线 PLC-01</div></div></div>
+            <div class="rec"><div class="ico">B</div><div><div class="h">10.128.92.6</div><div class="d">root · 22 · AGV 控制器</div></div></div>
+            <div class="rec"><div class="ico">C</div><div><div class="h">192.168.1.20</div><div class="d">admin · 2222 · 测试机</div></div></div>
+          </div>
+          <div class="card-bd" style="border-top:1px solid var(--border)"><button class="btn" style="width:100%" id="btnConnectRec">连接选中记录</button></div>
+        </div>
+
+        <div class="sess">
+          <div class="tabs" id="sessTabs">
+            <div class="tab active" data-sid="1">10.128.92.4:22 <button class="x" title="关闭">×</button></div>
+            <div class="tab" data-sid="2">192.168.1.20:2222 <button class="x" title="关闭">×</button></div>
+            <span class="sp" style="flex:1"></span>
+            <button class="btn sm" id="btnDisconnect">断开</button>
+          </div>
+          <div class="split">
+            <div class="term">
+              <div class="term-hd"><span>SSH 终端</span><span class="sp"></span><span id="termEnc">UTF-8</span><span>·</span><span id="termState">未连接</span><button class="btn sm" style="height:22px" id="btnClearTerm">清屏</button></div>
+              <div id="xterm"></div>
+            </div>
+
+            <div class="card files">
+              <div class="card-hd">远程文件<span class="sp"></span><span class="faint" style="font-weight:400" id="filePath">/home/root</span></div>
+              <div class="tools">
+                <button class="btn sm primary" id="btnUpload">上传</button>
+                <button class="btn sm" id="btnDownload">下载</button>
+                <button class="btn sm" id="btnUp">上级</button>
+                <input class="inp" id="fileFilter" placeholder="过滤文件名" style="flex:1;min-width:80px">
+              </div>
+              <div class="progress hidden" id="fileProg"><i id="fileProgBar"></i></div>
+              <div class="file-wrap">
+                <table><thead><tr><th style="width:44%">名称</th><th style="width:24%">大小</th><th>修改时间</th></tr></thead>
+                <tbody id="fileBody">
+                  <tr class="clickable" data-dir="1"><td class="dir">etc/</td><td class="num"></td><td>11-04 09:20</td></tr>
+                  <tr class="clickable" data-dir="1"><td class="dir">logs/</td><td class="num"></td><td>11-03 18:40</td></tr>
+                  <tr class="clickable"><td>app.log</td><td class="num">1.2 MB</td><td>11-04 10:22</td></tr>
+                  <tr class="clickable"><td>readme.txt</td><td class="num">1.2 KB</td><td>11-03 14:10</td></tr>
+                  <tr class="clickable"><td>config.ini</td><td class="num">842 B</td><td>11-02 16:05</td></tr>
+                </tbody></table>
+                <div class="empty hidden" id="fileEmpty">没有匹配的文件</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Modbus -->
+    <section class="page hidden" id="page-modbus">
+      <div class="mb-grid">
+        <div class="mb-left">
+          <div class="card"><div class="card-hd">Modbus TCP 连接<span class="sp"></span><span class="pill off" id="mbPill"><span class="dot"></span><span id="mbPillText">未连接</span></span></div><div class="card-bd row">
+            <label class="fld">IP <input class="inp" id="mbHost" value="10.128.92.4" style="width:130px"></label>
+            <label class="fld">端口 <input class="inp" id="mbPort" value="502" style="width:70px"></label>
+            <label class="fld">超时 <input class="inp" id="mbTimeout" value="3" style="width:60px"></label>
+            <button class="btn primary" id="btnMbConn">连接</button><button class="btn" id="btnMbDisc">断开</button>
+          </div></div>
+          <div class="card"><div class="card-hd">快速读写</div><div class="card-bd row">
+            <label class="fld">功能 <select class="inp" id="mbFunc" style="width:150px"><option value="3">03:读保持寄存器</option><option value="1">01:读线圈</option><option value="6">06:写寄存器</option></select></label>
+            <label class="fld">地址 <input class="inp" id="mbAddr" value="0" style="width:70px"></label>
+            <label class="fld">值/数量 <input class="inp" id="mbVal" value="10" style="width:70px"></label>
+            <button class="btn primary" id="btnMbExec">执行</button>
+          </div></div>
+          <div class="card" style="flex:1;min-height:0;display:flex;flex-direction:column">
+            <div class="card-hd">寄存器实时监控<span class="sp"></span><button class="btn sm" id="btnAddPoints">添加点位</button><button class="btn sm danger" id="btnDelPoint">删除</button></div>
+            <div style="flex:1;overflow:auto">
+              <table><thead><tr><th>地址</th><th>备注</th><th>类型</th><th style="text-align:right">当前值</th></tr></thead>
+              <tbody id="monBody">
+                <tr class="clickable" data-func="3" data-addr="0"><td>40001</td><td>主轴温度</td><td>保持寄存器</td><td class="num">42</td></tr>
+                <tr class="clickable" data-func="3" data-addr="1"><td>40002</td><td>运行速度</td><td>保持寄存器</td><td class="num">1500</td></tr>
+                <tr class="clickable" data-func="1" data-addr="0"><td>00001</td><td>急停状态</td><td>线圈</td><td class="num">0</td></tr>
+              </tbody></table>
+            </div>
+            <div class="stat"><span>轮询间隔 <b>1000 ms</b></span><span>点位 <b id="monCount">3</b></span><span>本轮 <b id="mbPollMs">-</b></span></div>
+          </div>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column;min-height:0">
+          <div class="card-hd">报文日志<span class="sp"></span><button class="btn sm danger" id="btnClearMbLog">清空</button></div>
+          <div class="log" id="mbLog"><span class="t">09:12:04</span> → Tx: 01 03 00 00 00 0A C5 CD
+<span class="t">09:12:04</span> ← Rx: 01 03 14 00 2A 05 DC 00 00 ...
+<span class="s">09:12:04</span> 读取 40001~40010 成功
+<span class="t">09:12:05</span> → Tx: 01 03 00 00 00 0A C5 CD
+<span class="t">09:12:05</span> ← Rx: 01 03 14 00 2A 05 DC 00 00 ...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 串口 -->
+    <section class="page hidden" id="page-serial">
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-hd">串口配置<span class="sp"></span><span class="pill off" id="serPill"><span class="dot"></span><span id="serPillText">未连接</span></span><button class="btn sm primary" id="btnSerOpen">打开串口</button><button class="btn sm" id="btnSerClose">关闭</button></div>
+        <div class="card-bd row">
+        <label class="fld">端口 <select class="inp" id="serPort" style="width:180px"><option>COM4 · USB 串行设备</option><option>COM7 · USB-SERIAL CH340</option></select></label>
+        <label class="fld">波特率 <select class="inp" id="serBaud" style="width:96px"><option>115200</option><option>9600</option><option>38400</option></select></label>
+        <label class="fld">数据位 <select class="inp" id="serBits" style="width:62px"><option>8</option><option>7</option></select></label>
+        <label class="fld">校验 <select class="inp" id="serParity" style="width:74px"><option>None</option><option>Even</option><option>Odd</option></select></label>
+        <label class="fld">停止位 <select class="inp" id="serStop" style="width:62px"><option>1</option><option>1.5</option><option>2</option></select></label>
+        <label class="fld">编码 <select class="inp" id="serEnc" style="width:84px"><option>utf-8</option><option>gbk</option></select></label>
+        </div>
+      </div>
+      <div class="ser-grid">
+        <div class="card ser-col">
+          <div class="card-hd">发送区<span class="sp"></span><span class="faint" style="font-weight:400">回车发送 · Shift+回车换行</span></div>
+          <div class="card-bd" style="flex:1;display:flex;flex-direction:column;gap:10px;min-height:0">
+            <textarea class="inp" id="serInput" style="flex:1;min-height:110px;font-family:Consolas,monospace" placeholder="输入要发送的内容">AT+VER
+AT+BAUD=115200</textarea>
+            <div class="row">
+              <label class="chk"><input type="checkbox" id="serHex">HEX 发送</label>
+              <label class="chk"><input type="checkbox" checked>自动换行</label>
+              <label class="chk"><input type="checkbox">定时循环发送</label>
+              <input class="inp" value="1000" style="width:70px"><span class="faint">ms</span>
+            </div>
+            <button class="btn primary" id="btnSerSend" style="width:100%">发送数据</button>
+          </div>
+          <div class="stat"><span>发送 <b id="txBytes">0</b> 字节</span><span>接收 <b id="rxBytes">0</b> 字节</span></div>
+        </div>
+        <div class="card ser-col">
+          <div class="card-hd">接收区<span class="sp"></span><label class="chk"><input type="checkbox">时间戳</label><label class="chk"><input type="checkbox" checked>自动滚动</label><button class="btn sm danger" id="btnSerClear">清空接收</button></div>
+          <div class="log" id="serRecv" style="flex:1;margin:0;border-radius:0"><span class="t">[09:12:03.221]</span> AT+VER
+<span class="s">[09:12:03.228]</span> OK  V4.2.8
+<span class="t">[09:12:04.105]</span> AT+BAUD=115200
+<span class="s">[09:12:04.112]</span> OK</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 插件 -->
+    <section class="page hidden" id="page-plugin">
+      <div class="plug-grid">
+        <div class="card"><div class="card-hd">已加载插件<span class="sp"></span><button class="btn sm" id="btnTogglePlug">启停</button><button class="btn sm" id="btnReload">重载</button></div>
+          <div class="card-bd" id="plugList" style="padding:8px"></div>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column;min-height:0">
+          <div class="card-hd">插件动作（双击运行）<span class="sp"></span><button class="btn sm primary" id="btnRunAct">运行所选动作</button></div>
+          <div style="flex:1;overflow:auto" id="actList"></div>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column;min-height:0">
+          <div class="card-hd">插件日志<span class="sp"></span><button class="btn sm danger" id="btnClearPlugLog">清空</button></div>
+          <div class="log" id="plugLog"><span class="t">09:11:58</span> 扫描目录 plugins/、~/.ssh_gui_plugins
+<span class="s">09:11:58</span> 加载 3 个插件
+<span class="t">09:11:59</span> modbus_scan: 就绪
+<span class="t">09:11:59</span> serial_hex: 就绪</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section class="page hidden" id="page-settings">
+      <div class="set-grid">
+        <div class="card"><div class="card-hd">连接</div><div class="card-bd">
+          <div class="set-row"><div class="k"><b>断线自动重连</b><span>间隔 2/4/8/16/30 秒，最多 5 次</span></div><button class="sw on" data-sw></button></div>
+          <div class="set-row"><div class="k"><b>连接时自动打开 SFTP</b><span>服务器不支持时自动降级为纯终端</span></div><button class="sw on" data-sw></button></div>
+          <div class="set-row"><div class="k"><b>默认编码</b><span>SSH 终端与文件名的解码方式</span></div><select class="inp" data-set><option>UTF-8</option><option>GBK</option><option>Latin-1</option></select></div>
+        </div></div>
+        <div class="card"><div class="card-hd">窗口</div><div class="card-bd">
+          <div class="set-row"><div class="k"><b>记住窗口位置和大小</b><span>下次启动恢复</span></div><button class="sw on" data-sw></button></div>
+          <div class="set-row"><div class="k"><b>关闭窗口时</b><span>最小化到托盘或直接退出（真实配置 ui.close_action）</span></div><select class="inp" data-set id="setCloseAction"><option value="exit">直接退出</option><option value="tray">最小化到托盘</option></select></div>
+          <div class="set-row"><div class="k"><b>界面缩放</b><span>终端与表格字号</span></div><select class="inp" data-set><option>100%</option><option>110%</option><option>125%</option></select></div>
+        </div></div>
+        <div class="card"><div class="card-hd">日志与数据</div><div class="card-bd">
+          <div class="set-row"><div class="k"><b>按天记录日志</b><span>写入 ~/.ssh_gui_logs</span></div><button class="sw" data-sw></button></div>
+          <div class="set-row"><div class="k"><b>日志保留天数</b><span>超期自动清理（真实配置 log.keep_days）</span></div><select class="inp" data-set id="setKeepDays"><option value="7">7 天</option><option value="30">30 天</option><option value="0">永久</option></select></div>
+        </div></div>
+        <div class="card"><div class="card-hd">关于</div><div class="card-bd">
+          <div class="set-row"><div class="k"><b>当前版本</b><span>v1.6.7 · 2026-11-06</span></div><button class="btn sm hidden" id="btnApplyUpdate" style="margin-right:6px">立即更新</button><button class="btn sm" id="btnCheckUpdate">检查更新</button></div>
+          <div class="set-row"><div class="k"><b>在线更新</b><span>多下载源 + SHA256 校验</span></div><button class="sw on" data-sw></button></div>
+          <div class="set-row"><div class="k"><b>Python 后端</b><span id="bridgeInfo">等待桥接…</span></div><button class="btn sm" id="btnTestBridge">测试桥接</button></div>
+          <div class="set-row"><div class="k"><b>配置文件</b><span id="cfgSource">读取中…</span></div></div>
+        </div></div>
+      </div>
+    </section>
+
+    <footer class="statusbar"><span id="statusHint">就绪</span><span class="sp"></span><span>Ctrl+1~5 切页</span><span>F1 关于</span><span>原型 v1</span></footer>
+  </div>
+</div>
+
+<div class="modal-bg hidden" id="modalBg"><div class="modal">
+  <h2 id="mTitle">连接到主机</h2>
+  <div class="body">
+    <label>主机<input class="inp" id="mHost" value="10.128.92.8"></label>
+    <label>端口<input class="inp" id="mPort" value="22"></label>
+    <label>用户名<input class="inp" id="mUser" value="root"></label>
+    <label>密码<input class="inp" type="password" id="mPass" placeholder="留空则使用私钥"></label>
+    <label>编码<select class="inp" id="mEnc"><option value="utf-8">UTF-8</option><option value="gbk">GBK</option></select></label>
+    <label class="chk" style="grid-column:2"><input type="checkbox" id="mSave" checked>保存到连接记录（不含密码）</label>
+  </div>
+  <div class="foot"><button class="btn" id="mCancel">取消</button><button class="btn primary" id="mOk">连接</button></div>
+</div></div>
+<div class="toast-wrap" id="toasts"></div>
+
+<script src="vendor/xterm.js"></script>
+<script>
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>Array.from(r.querySelectorAll(s));
+const TITLES={ssh:['SSH 远程管理','多会话 · 终端 · 文件管理'],modbus:['Modbus TCP','快速读写 · 寄存器监控 · 报文日志'],serial:['串口调试','HEX/文本收发 · 循环发送'],plugin:['插件','加载 / 启停 / 后台执行'],settings:['设置','连接 · 窗口 · 日志 · 关于']};
+function toast(msg,kind){const d=document.createElement('div');d.className='toast'+(kind?' '+kind:'');d.textContent=msg;$('#toasts').appendChild(d);setTimeout(()=>{d.style.opacity='0';d.style.transform='translateY(6px)';setTimeout(()=>d.remove(),220)},2600)}
+function hint(t){$('#statusHint').textContent=t}
+
+const BARS={ssh:'SSH 未连接',modbus:'Modbus 未连接',serial:'串口 未连接',plugin:'3 个插件已加载',settings:'本地设置'};
+$$('.nav-item').forEach(b=>b.onclick=()=>{
+  $$('.nav-item').forEach(x=>x.classList.toggle('active',x===b));
+  const p=b.dataset.page;
+  $$('.page').forEach(x=>x.classList.toggle('hidden',x.id!=='page-'+p));
+  $('#topTitle').textContent=TITLES[p][0];$('#topSub').textContent=TITLES[p][1];
+  $('#connText').textContent=(p==='modbus')?(window.mbTopText||BARS.modbus):((p==='serial')?(window.serTopText||BARS.serial):BARS[p]);
+  $('#connPill').classList.remove('off');
+  $('#btnNewHost').classList.toggle('hidden',p!=='ssh');
+  if(p==='ssh')setTimeout(fitTerm,60);
+  hint('切换到 '+TITLES[p][0]);
+});
+
+/* SSH：真实连接 + xterm 终端 + SFTP 文件列表 */
+const DEMO_HOSTS=[{host:'10.128.92.4',port:'22',user:'root'},{host:'10.128.92.6',port:'22',user:'root'},{host:'192.168.1.20',port:'2222',user:'admin'}];
+const DEMO_FILES=[{name:'etc',size:0,mtime:0,dir:true},{name:'logs',size:0,mtime:0,dir:true},
+  {name:'app.log',size:1258291,mtime:0,dir:false},{name:'readme.txt',size:1228,mtime:0,dir:false},
+  {name:'config.ini',size:842,mtime:0,dir:false}];
+const SSH={connected:false,mode:'demo',timer:null,shellOpen:false,path:'/home/root',term:null,hosts:[]};
+
+function fmtSize(n){n=Number(n)||0;if(!n)return '';if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(1)+' MB'}
+function fmtTime(ts){ts=Number(ts)||0;if(!ts)return '—';const d=new Date(ts*1000);const p=x=>String(x).padStart(2,'0');return p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())}
+
+function initTerm(){
+  if(SSH.term||typeof Terminal==='undefined')return;
+  const t=new Terminal({fontSize:12.5,fontFamily:'Consolas,"Courier New",monospace',cursorBlink:true,scrollback:5000,
+    theme:{background:'#1b2029',foreground:'#c9d3e0',cursor:'#7dd3a0',selectionBackground:'#33415a'}});
+  t.open($('#xterm'));SSH.term=t;fitTerm();
+  t.onData(d=>{if(SSH.shellOpen)callApi('ssh_shell_write',[d],null)});
+  t.onResize(e=>{if(SSH.shellOpen)callApi('ssh_shell_resize',[e.cols,e.rows],null)});
+  t.writeln('调试工具 Web UI · 终端');
+  t.writeln('选择左侧连接记录，点「连接选中记录」或「新建主机」');
+  t.writeln('');
+}
+function fitTerm(){
+  const t=SSH.term,el=$('#xterm');if(!t||!el)return;
+  const cols=Math.max(20,Math.floor((el.clientWidth-18)/7.4));
+  const rows=Math.max(6,Math.floor((el.clientHeight-14)/17));
+  try{t.resize(cols,rows)}catch(e){}
+}
+window.addEventListener('resize',fitTerm);
+
+function renderRecs(list){
+  const box=$('#recList');box.innerHTML='';SSH.hosts=list.slice();
+  list.forEach((h,i)=>{
+    const d=document.createElement('div');d.className='rec'+(i===0?' sel':'');
+    d.dataset.host=h.host||'';d.dataset.port=h.port||'22';d.dataset.user=h.user||'';
+    const ico=document.createElement('div');ico.className='ico';ico.textContent=String(h.user||'?').slice(0,1).toUpperCase();
+    const wrap=document.createElement('div');
+    const hd=document.createElement('div');hd.className='h';hd.textContent=h.host||'（未命名）';
+    const dd=document.createElement('div');dd.className='d';dd.textContent=(h.user||'')+' · '+(h.port||'22');
+    wrap.appendChild(hd);wrap.appendChild(dd);d.appendChild(ico);d.appendChild(wrap);
+    const del=document.createElement('span');del.className='del';del.textContent='\u00d7';del.title='删除这条记录';
+    del.onclick=async ev=>{
+      ev.stopPropagation();
+      if(!confirm('删除连接记录 '+(h.host||'')+' ?'))return;
+      const r=await callApi('history_remove',[h.host,h.port,h.user],()=>({ok:true,removed:1}));
+      if(!r||!r.ok){toast((r&&r.error)||'删除失败','err');return}
+      toast('已删除 '+(h.host||''),'ok');sshLoadHosts();
+    };
+    d.appendChild(del);
+    d.onclick=()=>{$$('.rec').forEach(x=>x.classList.remove('sel'));d.classList.add('sel')};
+    box.appendChild(d);
+  });
+  if(!list.length)box.innerHTML='<div class="empty">还没有连接记录</div>';
+}
+async function sshLoadHosts(){
+  // 演示数据只在纯前端预览（无 Python 后端）时使用。
+  // 接上后端后必须只用真实记录：以前是「空列表就回落成 3 条假数据」，
+  // 结果界面上看到的记录删不掉（后端根本没有这几条）。
+  if(!bridgeApi()){renderRecs(DEMO_HOSTS);return}
+  const r=await callApi('list_hosts',[],null);
+  if(!r||!r.ok){toast((r&&r.error)||'读取连接记录失败','err');renderRecs([]);return}
+  const hosts=r.hosts||[];
+  renderRecs(hosts);
+  if(!hosts.length)hint('还没有连接记录，点「新建主机」添加');
+}
+
+function renderFiles(rows,path){
+  const b=$('#fileBody');b.innerHTML='';
+  $('#filePath').textContent=path||'/';
+  (rows||[]).forEach(r=>{
+    const tr=document.createElement('tr');tr.className='clickable';
+    tr.dataset.dir=r.dir?'1':'';tr.dataset.name=r.name||'';
+    const c0=document.createElement('td');c0.textContent=(r.name||'')+(r.dir?'/':'');if(r.dir)c0.className='dir';
+    const c1=document.createElement('td');c1.className='num';c1.textContent=r.dir?'':fmtSize(r.size);
+    const c2=document.createElement('td');c2.textContent=fmtTime(r.mtime);
+    tr.appendChild(c0);tr.appendChild(c1);tr.appendChild(c2);
+    tr.onclick=()=>{$$('#fileBody tr').forEach(x=>x.classList.remove('sel'));tr.classList.add('sel')};
+    tr.ondblclick=()=>{if(r.dir)sshRefreshFiles(joinPath(path,r.name));else toast('下载 '+r.name+'（下一步接入）')};
+    b.appendChild(tr);
+  });
+  if(!rows||!rows.length)b.innerHTML='<tr><td colspan="3" style="color:#94a3b8">目录为空</td></tr>';
+}
+function joinPath(base,name){if(!base||base==='/')return '/'+name;return base.replace(/\/+$/,'')+'/'+name}
+async function sshRefreshFiles(path){
+  path=path||SSH.path||'/';
+  const r=await callApi('ssh_list_dir',[path],()=>({ok:true,path:path,rows:DEMO_FILES}));
+  if(!r||!r.ok){toast((r&&r.error)||'读取目录失败','err');return}
+  SSH.path=r.path||path;renderFiles(r.rows||[],SSH.path);hint('目录 '+SSH.path);
+}
+
+async function sshPoll(){
+  if(!SSH.shellOpen)return;
+  const r=await callApi('ssh_shell_poll',[],null);if(!r)return;
+  if(r.data&&r.nbytes){const b=b64bytes(r.data);if(b.length&&SSH.term)SSH.term.write(b)}
+  if(!r.open){sshStopPoll();SSH.shellOpen=false;const st=$('#termState');if(st)st.textContent='远端已关闭'}
+}
+function sshStopPoll(){if(SSH.timer){clearInterval(SSH.timer);SSH.timer=null}}
+
+async function sshConnect(o){
+  const api=bridgeApi();
+  const r=await callApi('ssh_connect',[o],()=>({ok:true,mode:'demo'}));
+  if(!r.ok){toast(r.error,'err');if(SSH.term)SSH.term.writeln('连接失败：'+r.error);return false}
+  SSH.connected=true;SSH.mode=(api&&r.mode!=='demo')?'real':'demo';
+  $('#connPill').classList.remove('off');
+  $('#connText').textContent='已连接 '+o.host;
+  $('#termState').textContent=SSH.mode==='real'?'已连接':'演示';
+  $('#termEnc').textContent=String(o.encoding||'utf-8').toUpperCase();
+  if(SSH.mode==='real'){
+    const s=await callApi('ssh_open_shell',[SSH.term.cols,SSH.term.rows],null);
+    if(!s||!s.ok){toast((s&&s.error)||'终端打开失败','err');return true}
+    SSH.shellOpen=true;SSH.timer=setInterval(sshPoll,100);
+    const pwd=await callApi('ssh_exec',['pwd'],null);
+    const home=(pwd&&pwd.ok&&pwd.stdout)?pwd.stdout.trim():'/';
+    sshRefreshFiles(home||'/');
+    if(o.save){
+      const h=await callApi('history_add',[o.host,o.port,o.user],()=>({ok:true}));
+      if(h&&h.ok){toast('已保存到连接记录（密码不保存）','ok');sshLoadHosts()}
+      else if(h&&!h.ok)toast('保存记录失败：'+h.error,'err');
+    }
+  }else{
+    if(SSH.term){SSH.term.writeln('演示模式：未连接真实设备');SSH.term.writeln('')}
+    sshRefreshFiles('/home/root');
+  }
+  toast(SSH.mode==='real'?'已连接 '+o.host:'演示模式：未连接真实设备','ok');
+  return true;
+}
+async function sshDisconnect(){
+  sshStopPoll();
+  await callApi('ssh_shell_close',[],null);
+  await callApi('ssh_disconnect',[],()=>({ok:true}));
+  SSH.connected=false;SSH.shellOpen=false;
+  $('#connPill').classList.add('off');
+  $('#connText').textContent='未连接';
+  $('#termState').textContent='未连接';
+  if(SSH.term)SSH.term.writeln('— 已断开 —');
+  toast('已断开连接');hint('SSH: 未连接');
+}
+
+$$('.tab').forEach(t=>t.onclick=e=>{if(e.target.classList.contains('x'))return;$$('.tab').forEach(x=>x.classList.toggle('active',x===t));hint('切换会话')});
+$$('.tab .x').forEach(x=>x.onclick=async e=>{
+  e.stopPropagation();
+  const t=x.parentElement;
+  const wasActive=t.classList.contains('active');
+  const label=(t.textContent||'').replace('\u00d7','').trim();
+  if(wasActive&&SSH.connected) await sshDisconnect();
+  t.remove();
+  if(wasActive){
+    const next=$('.tab');
+    if(next){$$('.tab').forEach(y=>y.classList.remove('active'));next.classList.add('active')}
+    else{
+      if(SSH.term){SSH.term.reset();SSH.term.writeln('所有会话已关闭');SSH.term.writeln('从左侧选择连接记录，点「连接选中记录」重新开始')}
+      const st=$('#termState');if(st)st.textContent='未连接';
+      $('#connPill').classList.add('off');$('#connText').textContent='SSH 未连接';
+    }
+  }
+  toast('已关闭 '+label);
+});
+
+function modal(on){$('#modalBg').classList.toggle('hidden',!on)}
+function openConnectModal(rec){
+  $('#mTitle').textContent=rec?('连接到 '+(rec.host||'')):'新建主机';
+  $('#mHost').value=rec?(rec.host||''):'';
+  $('#mPort').value=rec?(rec.port||'22'):'22';
+  $('#mUser').value=rec?(rec.user||''):'root';
+  $('#mPass').value='';
+  $('#mEnc').value='utf-8';
+  modal(true);
+  setTimeout(()=>{const el=$('#mPass');if(el)el.focus()},50);
+}
+$('#btnNewHost').onclick=()=>openConnectModal(null);
+$('#mCancel').onclick=()=>modal(false);
+$('#modalBg').onclick=e=>{if(e.target.id==='modalBg')modal(false)};
+$('#mOk').onclick=async()=>{
+  const o={host:$('#mHost').value.trim(),port:Number($('#mPort').value)||22,
+           user:$('#mUser').value.trim(),password:$('#mPass').value,encoding:$('#mEnc').value,
+           save:!!($('#mSave')&&$('#mSave').checked)};
+  if(!o.host||!o.user){toast('主机和用户名不能为空','err');return}
+  modal(false);
+  await sshConnect(o);
+};
+$('#btnConnectRec').onclick=()=>{
+  const rec=$('.rec.sel');
+  if(!rec){toast('请先选择一条连接记录','err');return}
+  openConnectModal({host:rec.dataset.host,port:rec.dataset.port,user:rec.dataset.user});
+};
+$('#btnDisconnect').onclick=sshDisconnect;
+$('#btnClearTerm').onclick=()=>{if(SSH.term)SSH.term.clear();toast('终端已清屏')};
+$('#btnUp').onclick=()=>{const p=SSH.path||'/';sshRefreshFiles(p.substring(0,p.lastIndexOf('/'))||'/')};
+$('#fileFilter').addEventListener('input',e=>{
+  const k=e.target.value.trim().toLowerCase();let n=0;
+  $$('#fileBody tr').forEach(tr=>{const t=(tr.cells[0]||{}).textContent||'';const ok=!k||t.toLowerCase().includes(k);tr.classList.toggle('hidden',!ok);if(ok)n++});
+  hint(k?'过滤: 显示 '+n+' 项':'过滤已清除');
+});
+async function startTransfer(kind){
+  if(!SSH.connected){toast('请先连接 SSH','err');return}
+  if(!bridgeApi()){toast('演示模式不支持文件传输','err');return}
+  let r=null;
+  if(kind==='upload'){
+    const f=await callApi('pick_file',[],null);
+    if(!f||!f.ok){toast((f&&f.error)||'选择文件失败','err');return}
+    if(!f.path)return;
+    r=await callApi('ssh_upload',[f.path,SSH.path],null);
+  }else{
+    const tr=$('#fileBody tr.sel');
+    if(!tr){toast('请先选中一个文件','err');return}
+    if(tr.dataset.dir){toast('暂不支持下载目录','err');return}
+    const name=tr.dataset.name||'';
+    const s=await callApi('pick_save_path',[name],null);
+    if(!s||!s.ok){toast((s&&s.error)||'选择保存位置失败','err');return}
+    if(!s.path)return;
+    r=await callApi('ssh_download',[joinPath(SSH.path,name),s.path],null);
+  }
+  if(!r||!r.ok){toast((r&&r.error)||'传输未启动','err');return}
+  const box=$('#fileProg'),bar=$('#fileProgBar');
+  box.classList.remove('hidden');bar.style.width='0';
+  toast((kind==='upload'?'开始上传 ':'开始下载 ')+(r.name||''),'ok');
+  const timer=setInterval(async()=>{
+    const st=await callApi('transfer_status',[],null);
+    if(!st)return;
+    if(st.total>0)bar.style.width=Math.max(2,Math.round(st.done*100/st.total))+'%';
+    if(!st.active){
+      clearInterval(timer);
+      setTimeout(()=>box.classList.add('hidden'),500);
+      if(st.ok){toast((st.kind==='upload'?'上传':'下载')+'完成：'+st.name,'ok');sshRefreshFiles(SSH.path)}
+      else toast('传输失败：'+(st.error||'未知错误'),'err');
+    }
+  },150);
+}
+$('#btnUpload').onclick=()=>startTransfer('upload');
+$('#btnDownload').onclick=()=>startTransfer('download');
+
+initTerm();
+sshLoadHosts();
+sshRefreshFiles(SSH.path);
+if(typeof ResizeObserver!=='undefined'){new ResizeObserver(()=>fitTerm()).observe($('#xterm'))}
+
+/* Modbus：有 Python 后端走真实内核，浏览器直开时回落演示数据 */
+const MB={connected:false,mode:'demo',timer:null};
+function mbLog(s,cls){const d=document.createElement('div');const t=document.createElement('span');t.className='t';t.textContent=new Date().toTimeString().slice(0,8)+' ';d.appendChild(t);const v=document.createElement('span');if(cls)v.className=cls;v.textContent=s;d.appendChild(v);$('#mbLog').appendChild(d);$('#mbLog').scrollTop=$('#mbLog').scrollHeight}
+function mbPill(text,on){const p=$('#mbPill'),t=$('#mbPillText');if(t)t.textContent=text;if(p)p.classList.toggle('off',!on)}
+async function callApi(method,args,fallback){
+  const api=bridgeApi();
+  if(!api||typeof api[method]!=='function')return fallback?fallback():{ok:false,error:'演示模式：未连接 Python 后端'};
+  try{return await api[method](...args)}catch(e){return {ok:false,error:String(e)}}
+}
+async function mbCall(method,args,fallback){return callApi(method,args,fallback)}
+function mbPoints(){return $$('#monBody tr').map(tr=>({func:Number(tr.dataset.func||3),addr:Number(tr.dataset.addr||0),tr}))}
+function bindMon(){$$('#monBody tr').forEach(tr=>tr.onclick=()=>{$$('#monBody tr').forEach(x=>x.classList.remove('sel'));tr.classList.add('sel');hint('选中点位 '+tr.cells[0].textContent)})}
+bindMon();
+function mbStopPoll(){if(MB.timer){clearInterval(MB.timer);MB.timer=null}}
+function mbStartPoll(){mbStopPoll();if(MB.connected)MB.timer=setInterval(mbPoll,1000)}
+async function mbPoll(){
+  const pts=mbPoints();if(!pts.length)return;
+  const t0=performance.now();
+  const payload=pts.map(p=>({func:p.func,addr:p.addr,count:1}));
+  const r=await mbCall('modbus_poll',[payload],()=>({ok:true,results:pts.map(()=>({ok:true,values:[Math.floor(Math.random()*100)]}))}));
+  if(!r.ok){mbLog('轮询失败：'+r.error,'e');return}
+  (r.results||[]).forEach((res,i)=>{
+    const tr=pts[i]&&pts[i].tr;if(!tr)return;
+    if(res.ok&&res.values&&res.values.length){
+      tr.cells[3].textContent=String(res.values[0]);
+      tr.classList.add('changed');setTimeout(()=>tr.classList.remove('changed'),320);
+    }
+  });
+  const el=$('#mbPollMs');if(el)el.textContent=Math.round(performance.now()-t0)+' ms';
+}
+async function mbConnect(){
+  const o={host:$('#mbHost').value.trim(),port:Number($('#mbPort').value),timeout:Number($('#mbTimeout').value)};
+  const r=await mbCall('modbus_connect',[o],()=>({ok:true,mode:'demo'}));
+  if(!r.ok){toast(r.error||'连接失败','err');mbLog('连接失败：'+r.error,'e');return}
+  MB.connected=true;MB.mode=r.mode==='demo'?'demo':'real';
+  const demo=MB.mode==='demo';
+  mbPill(demo?'演示模式（未接后端）':'已连接 '+o.host+':'+o.port,true);
+  window.mbTopText=demo?'Modbus 演示模式':'Modbus 已连接 '+o.host+':'+o.port;
+  $('#connText').textContent=window.mbTopText;
+  mbLog('连接 '+o.host+':'+o.port+(demo?'（演示）':' 成功'),'s');
+  toast(demo?'演示模式：使用模拟数据':'Modbus 已连接','ok');hint('Modbus: '+(demo?'演示':'已连接'));
+  mbStartPoll();
+}
+async function mbDisconnect(){
+  mbStopPoll();await mbCall('modbus_disconnect',[],()=>({ok:true}));
+  MB.connected=false;mbPill('未连接',false);
+  window.mbTopText='Modbus 未连接';$('#connText').textContent=window.mbTopText;
+  mbLog('连接已断开','e');toast('Modbus 已断开');hint('Modbus: 未连接');
+}
+$('#btnMbConn').onclick=mbConnect;
+$('#btnMbDisc').onclick=mbDisconnect;
+$('#btnClearMbLog').onclick=()=>{$('#mbLog').innerHTML='';toast('日志已清空');hint('报文日志已清空')};
+$('#btnMbExec').onclick=async()=>{
+  const fn=Number($('#mbFunc').value),a=Number($('#mbAddr').value),v=$('#mbVal').value;
+  let r;
+  if(fn===6){
+    mbLog('Tx: 写保持寄存器 @'+a+' = '+v);
+    r=await mbCall('modbus_write',[3,a,v],()=>({ok:true,value:Number(v)}));
+  }else{
+    mbLog('Tx: 读 FC'+fn+' @'+a+' x'+v);
+    r=await mbCall('modbus_read',[fn,a,Number(v)],()=>({ok:true,values:Array.from({length:Math.min(Math.max(Number(v),1),10)},()=>Math.floor(Math.random()*100))}));
+  }
+  if(!r.ok){toast(r.error,'err');mbLog('失败：'+r.error,'e');return}
+  mbLog('Rx: '+(r.values?JSON.stringify(r.values):('写入 '+r.value)),'s');
+  toast(fn===6?'写入完成':'读取完成','ok');hint('快速读写完成');
+};
+$('#btnAddPoints').onclick=()=>{const b=$('#monBody');const base=b.children.length;for(let i=0;i<3;i++){const tr=document.createElement('tr');tr.className='clickable';tr.dataset.func='3';tr.dataset.addr=String(base+i);tr.innerHTML='<td></td><td>新点位</td><td>保持寄存器</td><td class="num">---</td>';tr.cells[0].textContent=40010+base+i;b.appendChild(tr)}bindMon();$('#monCount').textContent=b.children.length;toast('已添加 3 个点位','ok');hint('监控点位 '+b.children.length+' 个')};
+$('#btnDelPoint').onclick=()=>{const s=$('#monBody tr.sel');if(!s){toast('请先选中一个点位','err');return}s.remove();$('#monCount').textContent=$('#monBody').children.length;toast('已删除点位');hint('点位已删除')};
+
+/* 串口：有 Python 后端走真实内核，浏览器直开时回落演示数据 */
+const SER={connected:false,mode:'demo',timer:null,decoder:null,enc:'utf-8',tx:0,rx:0};
+function serPill(text,on){const p=$('#serPill'),t=$('#serPillText');if(t)t.textContent=text;if(p)p.classList.toggle('off',!on)}
+function serNewDecoder(){try{SER.decoder=new TextDecoder(SER.enc)}catch(e){SER.enc='utf-8';SER.decoder=new TextDecoder('utf-8')}}
+serNewDecoder();
+function b64bytes(s){const bin=atob(s);const a=new Uint8Array(bin.length);for(let j=0;j<bin.length;j++)a[j]=bin.charCodeAt(j);return a}
+function serLine(ts,text,cls){const d=document.createElement('div');const t=document.createElement('span');t.className='t';t.textContent=ts+' ';d.appendChild(t);const v=document.createElement('span');if(cls)v.className=cls;v.textContent=text;d.appendChild(v);$('#serRecv').appendChild(d);$('#serRecv').scrollTop=$('#serRecv').scrollHeight}
+function nowTs(){return '['+new Date().toTimeString().slice(0,8)+'.'+String(new Date().getMilliseconds()).padStart(3,'0')+']'}
+function serRecv(t,cls){serLine(nowTs(),t,cls)}
+async function serLoadPorts(){
+  const sel=$('#serPort');if(!sel)return;
+  const r=await callApi('serial_list_ports',[],()=>({ok:true,ports:[]}));
+  if(r.ok&&r.ports&&r.ports.length){
+    sel.innerHTML='';
+    r.ports.forEach(p=>{const o=document.createElement('option');o.value=p.device;o.textContent=p.device+(p.description?' - '+p.description:'');sel.appendChild(o)});
+    hint('发现 '+r.ports.length+' 个串口');
+  }
+}
+async function serPoll(){
+  if(!SER.connected||SER.mode!=='real')return;
+  const r=await callApi('serial_take',[100],null);if(!r||!r.ok)return;
+  (r.items||[]).forEach(it=>{
+    let text='';try{text=SER.decoder.decode(b64bytes(it.data),{stream:true})}catch(e){text='[解码失败]'}
+    serLine('['+it.ts+']',text,'s');
+  });
+  if(typeof r.tx==='number'){$('#txBytes').textContent=r.tx;$('#rxBytes').textContent=r.rx}
+}
+async function serOpen(){
+  const o={port:$('#serPort').value,baudrate:Number($('#serBaud').value),bytesize:Number($('#serBits').value),parity:$('#serParity').value,stopbits:$('#serStop').value,encoding:$('#serEnc').value};
+  const r=await callApi('serial_connect',[o],()=>({ok:true,mode:'demo'}));
+  if(!r.ok){toast(r.error||'打开失败','err');return}
+  SER.connected=true;SER.mode=r.mode==='demo'?'demo':'real';
+  SER.enc=$('#serEnc').value;serNewDecoder();
+  const demo=SER.mode==='demo';
+  serPill(demo?'演示模式（未接后端）':'已连接 '+o.port,!demo);
+  window.serTopText=demo?'串口 演示模式':'串口 已连接 '+o.port;
+  $('#connText').textContent=window.serTopText;
+  if(!demo){
+    const s=await callApi('serial_start_receive',[],null);
+    if(s&&!s.ok)toast('接收线程启动失败：'+s.error,'err');
+    SER.timer=setInterval(serPoll,120);
+  }
+  toast(demo?'演示模式：使用模拟数据':'串口已打开 '+o.port,'ok');hint(window.serTopText);
+}
+async function serClose(){
+  if(SER.timer){clearInterval(SER.timer);SER.timer=null}
+  await callApi('serial_disconnect',[],()=>({ok:true}));
+  SER.connected=false;serPill('未连接',false);
+  window.serTopText='串口 未连接';$('#connText').textContent=window.serTopText;
+  toast('串口已关闭');hint('串口: 未连接');
+}
+async function sendSerial(){
+  const v=$('#serInput').value;if(!v.trim()){toast('发送内容为空','err');return}
+  const hex=$('#serHex').checked;const lines=v.split('\n').filter(x=>x.trim());
+  for(const line of lines){
+    const r=await callApi('serial_send',[line,hex,true],()=>({ok:true,bytes_sent:line.length+2}));
+    if(!r.ok){toast('发送失败：'+r.error,'err');return}
+    serRecv(hex?'HEX → '+line:'← '+line);
+    if(SER.mode==='demo')SER.tx+=r.bytes_sent||line.length;
+  }
+  if(SER.mode==='demo'){
+    lines.forEach(()=>serRecv('OK  '+String(Math.floor(Math.random()*100)),'s'));
+    SER.rx+=lines.length*6;$('#txBytes').textContent=SER.tx;$('#rxBytes').textContent=SER.rx;
+  }
+  toast('已发送 '+lines.length+' 帧','ok');hint('串口发送完成');
+}
+$('#btnSerSend').onclick=sendSerial;
+$('#serInput').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendSerial()}});
+$('#btnSerOpen').onclick=serOpen;
+$('#btnSerClose').onclick=serClose;
+$('#btnSerClear').onclick=()=>{$('#serRecv').innerHTML='';toast('接收区已清空');hint('接收区已清空')};
+$('#serEnc').onchange=async()=>{SER.enc=$('#serEnc').value;serNewDecoder();await callApi('serial_reset_decoder',[SER.enc],null);toast('编码已切换为 '+SER.enc)};
+
+/* 插件：真实列表来自 plugin_manager，浏览器直开时用演示数据 */
+const PLUG={list:[],sel:null,mode:'demo'};
+const DEMO_PLUGINS=[
+  {name:'modbus_scan',display_name:'modbus_scan',version:'1.0',description:'寄存器扫描器',enabled:true,status:'运行中',acts:['扫描非零寄存器','批量写入 0','导出 CSV']},
+  {name:'serial_hex',display_name:'serial_hex',version:'1.0',description:'串口 HEX 助手',enabled:true,status:'运行中',acts:['发送一帧','循环发送','接收一次','发送并等待应答']},
+  {name:'ssh_batch',display_name:'ssh_batch',version:'1.0',description:'SSH 批量命令',enabled:false,status:'已禁用',acts:['执行命令列表','查看远程系统信息','列出 /etc 目录']}
+];
+function plugLog(s,cls){const d=document.createElement('div');const t=document.createElement('span');t.className='t';t.textContent=new Date().toTimeString().slice(0,8)+' ';d.appendChild(t);const v=document.createElement('span');if(cls)v.className=cls;v.textContent=s;d.appendChild(v);$('#plugLog').appendChild(d);$('#plugLog').scrollTop=$('#plugLog').scrollHeight}
+function renderPlugins(){
+  const box=$('#plugList');box.innerHTML='';
+  if(!PLUG.list.length){box.innerHTML='<div class="empty">没有发现插件</div>';return}
+  PLUG.list.forEach(p=>{
+    const d=document.createElement('div');d.className='plug-item';d.dataset.name=p.name;
+    if(p.name===PLUG.sel)d.classList.add('sel');
+    const h=document.createElement('div');h.className='h';h.textContent=p.display_name||p.name;
+    const b=document.createElement('span');b.className='badge'+(p.enabled?'':' off');b.textContent=p.enabled?'启用':'禁用';h.appendChild(b);
+    const dd=document.createElement('div');dd.className='d';
+    dd.textContent=(p.description||'无描述')+((p.version&&p.version!=='-')?' · v'+p.version:'')+(p.error?' · 有错误':'');
+    d.appendChild(h);d.appendChild(dd);d.title=p.error||p.path||'';
+    d.onclick=()=>selectPlugin(p.name);
+    box.appendChild(d);
+  });
+}
+async function selectPlugin(name){
+  PLUG.sel=name;
+  $$('.plug-item').forEach(x=>x.classList.toggle('sel',x.dataset.name===name));
+  const r=await callApi('plugin_commands',[name],()=>{
+    const demo=(PLUG.list.find(x=>x.name===name)||{}).acts||[];
+    return {ok:true,commands:demo.map((label,i)=>({index:i,label,description:'演示动作（未接后端）'}))};
+  });
+  const box=$('#actList');box.innerHTML='';
+  const cmds=(r&&r.commands)||[];
+  if(!cmds.length){box.innerHTML='<div class="empty">该插件没有可执行动作</div>'}
+  cmds.forEach(c=>{
+    const d=document.createElement('div');d.className='act';d.dataset.index=c.index;
+    const t=document.createElement('div');t.textContent=c.label||('动作 '+(c.index+1));
+    const dd=document.createElement('div');dd.className='d';dd.textContent=c.description||'双击运行';
+    d.appendChild(t);d.appendChild(dd);
+    d.ondblclick=()=>runAct(name,c.index);
+    d.onclick=()=>{$$('.act').forEach(x=>x.style.background='');d.style.background='var(--accent-lt)'};
+    box.appendChild(d);
+  });
+  const rec=PLUG.list.find(x=>x.name===name);
+  hint('选中插件 '+(rec?rec.display_name:name));
+}
+async function pluginRefresh(reload){
+  const r=await callApi(reload?'plugin_reload':'plugin_list',[],()=>({ok:true,plugins:DEMO_PLUGINS,logs:[]}));
+  if(!r||!r.ok){toast((r&&r.error)||'读取插件失败','err');return}
+  PLUG.mode=bridgeApi()?'real':'demo';
+  PLUG.list=r.plugins||[];
+  renderPlugins();
+  const keep=(PLUG.sel&&PLUG.list.some(x=>x.name===PLUG.sel))?PLUG.sel:(PLUG.list[0]||{}).name;
+  if(keep)selectPlugin(keep);
+  if(r.logs&&r.logs.length){$('#plugLog').innerHTML='';r.logs.forEach(l=>plugLog('['+(l.name||'manager')+'] '+(l.msg||'')))}
+  hint('插件 '+PLUG.list.length+' 个（'+(PLUG.mode==='real'?'真实':'演示')+'）');
+}
+async function runAct(name,index){
+  const r=await callApi('plugin_run',[name,index],()=>({ok:true}));
+  if(!r.ok){toast(r.error,'err');plugLog('[web] '+r.error,'e');return}
+  const rec=PLUG.list.find(x=>x.name===name)||{};
+  plugLog('执行 '+(rec.display_name||name)+' / #'+(index+1),'s');
+  toast('动作已提交','ok');hint('插件动作执行中');
+  setTimeout(async()=>{
+    const l=await callApi('plugin_logs',[],null);
+    if(l&&l.ok&&l.logs&&l.logs.length){
+      $('#plugLog').innerHTML='';
+      l.logs.forEach(x=>plugLog('['+(x.name||'manager')+'] '+(x.msg||''),x.level==='error'?'e':(x.level==='success'?'s':'')));
+    }
+  },600);
+}
+$('#btnReload').onclick=()=>pluginRefresh(true);
+$('#btnTogglePlug').onclick=async()=>{
+  if(!PLUG.sel){toast('请先选中一个插件','err');return}
+  const rec=PLUG.list.find(x=>x.name===PLUG.sel);if(!rec)return;
+  const next=!rec.enabled;
+  const r=await callApi('plugin_set_enabled',[PLUG.sel,next],()=>({ok:true}));
+  if(!r.ok){toast(r.error,'err');return}
+  toast((rec.display_name||PLUG.sel)+(next?' 已启用':' 已禁用'),'ok');
+  pluginRefresh(false);
+};
+$('#btnRunAct').onclick=()=>{const a=$('#actList .act');if(!a){toast('该插件没有可执行动作','err');return}runAct(PLUG.sel,Number(a.dataset.index||0))};
+$('#btnClearPlugLog').onclick=()=>{$('#plugLog').innerHTML='';toast('插件日志已清空');hint('日志已清空')};
+pluginRefresh(false);
+
+/* 设置 */
+$$('[data-sw]').forEach(b=>b.onclick=()=>{b.classList.toggle('on');toast('设置已保存','ok');hint('设置已保存')});
+$$('[data-set]').forEach(s=>s.onchange=()=>{toast('已切换为 '+s.value,'ok');hint('设置已保存')});
+$('#btnCheckUpdate').onclick=async()=>{
+  toast('正在检查更新…');
+  const r=await callApi('app_check_update',[],()=>({ok:true,current:'1.6.7',webui_has_update:false}));
+  if(!r||!r.ok){toast((r&&r.error)||'检查更新失败','err');return}
+  const btn=$('#btnApplyUpdate');
+  if(r.webui_has_update){
+    btn.classList.remove('hidden');
+    toast('发现新版本 v'+r.webui_version+'（当前 v'+r.current+'）','ok');
+    hint('可更新到 v'+r.webui_version);
+  }else{
+    btn.classList.add('hidden');
+    toast('当前已是最新版本 v'+r.current,'ok');hint('检查更新完成');
+  }
+};
+$('#btnApplyUpdate').onclick=async()=>{
+  if(!bridgeApi()){toast('纯前端预览模式不能更新','err');return}
+  const btn=$('#btnApplyUpdate');
+  const old=btn.textContent;
+  btn.disabled=true;btn.textContent='下载中…';
+  const r=await callApi('app_update_apply',[],null);
+  btn.disabled=false;btn.textContent=old;
+  if(!r||!r.ok){toast((r&&r.error)||'更新失败','err');return}
+  btn.classList.add('hidden');
+  toast('已更新到 v'+r.version+'（'+Math.round((r.size||0)/1024)+' KB）','ok');
+  hint('更新完成，重启生效');
+  if(confirm('更新已应用，关闭后重新打开即为新版本。\n\n现在立即退出吗？')){
+    await callApi('app_quit',[],null);
+  }
+};
+
+document.addEventListener('keydown',e=>{
+  if(e.ctrlKey&&/^[1-5]$/.test(e.key)){e.preventDefault();$$('.nav-item')[+e.key-1].click()}
+  if(e.key==='Escape')modal(false);
+});
+
+/* 支持 #ssh / #modbus / #serial / #plugin / #settings 直接打开某一页 */
+function openFromHash(){const p=location.hash.slice(1);if(!TITLES[p])return;const b=$$('.nav-item').find(x=>x.dataset.page===p);if(b)b.click()}
+$$('.nav-item').forEach(b=>b.addEventListener('click',()=>{location.hash=b.dataset.page}));
+window.addEventListener('hashchange',openFromHash);
+openFromHash();
+
+/* 三个主分栏的可拖动分隔条：拖动改左栏比例，双击恢复默认 */
+function attachSplit(sel,initial,minLeft,minRight){
+  const box=$(sel);if(!box)return;
+  const panes=Array.from(box.children);if(panes.length!==2)return;
+  const sp=document.createElement('div');sp.className='splitter';sp.title='拖动调整宽度 · 双击恢复默认';
+  panes[0].after(sp);box.classList.add('with-splitter');
+  let ratio=initial;
+  const apply=()=>box.style.setProperty('--split',(ratio*100).toFixed(2)+'%');
+  apply();
+  sp.addEventListener('pointerdown',e=>{
+    e.preventDefault();sp.setPointerCapture(e.pointerId);sp.classList.add('dragging');
+    const rect=box.getBoundingClientRect();
+    const move=ev=>{
+      const x=ev.clientX-rect.left;
+      const maxLeft=Math.max(minLeft,rect.width-14-minRight);
+      const left=Math.min(maxLeft,Math.max(minLeft,x));
+      ratio=left/rect.width;apply();
+    };
+    const up=()=>{sp.classList.remove('dragging');sp.removeEventListener('pointermove',move);sp.removeEventListener('pointerup',up);sp.removeEventListener('pointercancel',up);hint('分栏宽度已调整')};
+    sp.addEventListener('pointermove',move);
+    sp.addEventListener('pointerup',up);
+    sp.addEventListener('pointercancel',up);
+  });
+  sp.addEventListener('dblclick',()=>{ratio=initial;apply();toast('已恢复默认宽度');hint('分栏宽度已恢复')});
+}
+attachSplit('.split',0.62,300,260);
+attachSplit('.mb-grid',0.58,380,260);
+attachSplit('.ser-grid',0.50,280,280);
+
+/* 设置：从真实配置读，改完立即写回（目前只有这两项有对应的真实配置键） */
+async function loadSettings(){
+  const r=await callApi('config_snapshot',[],()=>({ok:true,data:{}}));
+  if(!r||!r.ok)return;
+  const d=r.data||{};
+  const close=(d.ui||{}).close_action||'exit';
+  const sc=$('#setCloseAction');if(sc)sc.value=close;
+  const raw=(d.log||{}).keep_days;
+  const keep=String(raw===undefined?7:raw);
+  const sk=$('#setKeepDays');if(sk&&[...sk.options].some(o=>o.value===keep))sk.value=keep;
+  const el=$('#cfgSource');
+  if(el)el.textContent=(r.source||'默认配置')+' · '+Object.keys(d).length+' 组'+(r.backup?'（有损坏备份）':'');
+}
+$('#setCloseAction').onchange=async e=>{
+  const r=await callApi('config_set',['ui','close_action',e.target.value],()=>({ok:true}));
+  toast(r.ok?'已写入真实配置':'保存失败：'+r.error,r.ok?'ok':'err');hint('设置已保存');
+};
+$('#setKeepDays').onchange=async e=>{
+  const v=Number(e.target.value);
+  const r=await callApi('config_set',['log','keep_days',v],()=>({ok:true}));
+  toast(r.ok?'已写入真实配置':'保存失败：'+r.error,r.ok?'ok':'err');hint('设置已保存');
+};
+
+/* ---- pywebview 桥接：有后端就用真实信息，没有则保持纯前端预览 ---- */
+function bridgeApi(){return (typeof window.pywebview!=='undefined'&&window.pywebview.api)?window.pywebview.api:null}
+let bridgeOK=false;
+async function bridgeReady(){
+  const api=bridgeApi(),el=$('#bridgeInfo');if(!api||!el)return;
+  bridgeOK=true;
+  try{
+    const info=await api.get_info();
+    el.textContent='已连接 · v'+info.version+' · pywebview '+info.webview+' · '+info.backend;
+    hint('已连接 Python 后端 v'+info.version);
+    serLoadPorts();
+    loadSettings();
+    pluginRefresh(false);
+  }catch(e){el.textContent='后端异常: '+e;hint('后端桥接失败')}
+}
+window.addEventListener('pywebviewready',bridgeReady);
+setTimeout(()=>{if(!bridgeOK){const el=$('#bridgeInfo');if(el)el.textContent='未连接（纯前端预览模式）';const c=$('#cfgSource');if(c)c.textContent='演示模式（无后端）'}},900);
+$('#btnTestBridge').onclick=async()=>{
+  const api=bridgeApi();
+  if(!api){toast('当前是纯前端预览，没有 Python 后端','err');return}
+  try{
+    const r=await api.echo('hello from JS');
+    toast('桥接成功：'+r.echo+' @ '+r.server_time,'ok');hint('桥接自检通过');
+  }catch(e){toast('桥接调用失败: '+e,'err')}
+};
+</script>
+</body>
+</html>
