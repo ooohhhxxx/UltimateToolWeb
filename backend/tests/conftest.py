@@ -20,10 +20,11 @@ def _data_dir(tmp_path_factory):
 
 
 @pytest.fixture()
-def client(_data_dir):
+def client(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     import main
     from app import store
+    monkeypatch.setenv("UTW_DATA_DIR", str(tmp_path))
     store.reset_all_for_tests()
     with TestClient(main.app) as c:
         yield c

@@ -18,9 +18,10 @@ from fastapi.staticfiles import StaticFiles
 from app import store
 from app.contract import fail, ok, respond
 from app.paths import APP_NAME, APP_VERSION, static_dir
-from app.services import audit
+from app.services import audit, http_client, kb, update
 from app.services.modbus import manager as modbus
 from app.services.s7 import manager as s7
+from app.services.scenario import manager as scenario
 from app.services.serial_service import manager as serial
 from app.services.ssh import guess_mime, manager as ssh
 
@@ -30,12 +31,17 @@ app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/api/docs", openapi
 # ---------------- 基础 ----------------
 @app.get("/api/health")
 def health():
-    return ok(name=APP_NAME, version=APP_VERSION, time=int(time.time()))
+    try:
+        ssh_n = len([s for s in (ssh.sessions().get("sessions") or []) if s.get("connected")])
+    except Exception:
+        ssh_n = 0
+    return ok(name=APP_NAME, version=APP_VERSION, time=int(time.time()), ssh_sessions=ssh_n)
 
 
 @app.get("/api/settings")
 def get_settings():
-    return ok(settings=store.settings())
+    # v1.1.9 前端直接读顶层字段（encoding / reconnect / modbusForm ...）
+    return ok(**store.settings())
 
 
 @app.post("/api/settings")
@@ -44,7 +50,7 @@ async def save_settings(request: Request):
     patch = body.get("settings") if isinstance(body, dict) and "settings" in body else body
     if not isinstance(patch, dict):
         return respond(fail("参数格式不正确"))
-    return respond(ok(settings=store.save_settings(patch)))
+    return respond(ok(**store.save_settings(patch)))
 
 
 # ---------------- SSH ----------------
@@ -445,6 +451,151 @@ async def serial_stream(ws: WebSocket):
             await ws.close()
         except Exception:
             pass
+
+
+# ---------------- 场景编排 ----------------
+@app.get("/api/scenario/types")
+def scenario_types():
+    return respond(scenario.types())
+
+
+@app.get("/api/scenario/list")
+def scenario_list():
+    return respond(scenario.list_scenarios())
+
+
+@app.post("/api/scenario/save")
+async def scenario_save(request: Request):
+    return respond(scenario.save_scenario(await _body(request)))
+
+
+@app.post("/api/scenario/run")
+async def scenario_run(request: Request):
+    return respond(scenario.run(await _body(request)))
+
+
+@app.post("/api/scenario/stop")
+def scenario_stop():
+    return respond(scenario.stop())
+
+
+@app.get("/api/scenario/status")
+def scenario_status():
+    return respond(scenario.status())
+
+
+@app.get("/api/scenario/runs")
+def scenario_runs_list(limit: int = 30):
+    return respond(scenario.runs(limit))
+
+
+@app.get("/api/scenario/runs/{rid}/report")
+def scenario_runs_report(rid: str):
+    return respond(scenario.report(rid))
+
+
+@app.get("/api/scenario/runs/{rid}")
+def scenario_runs_detail(rid: str):
+    return respond(scenario.run_detail(rid))
+
+
+@app.get("/api/scenario/{sid}")
+def scenario_get(sid: str):
+    return respond(scenario.get_scenario(sid))
+
+
+@app.delete("/api/scenario/{sid}")
+def scenario_delete(sid: str):
+    return respond(scenario.delete_scenario(sid))
+
+
+# ---------------- 诊断知识库 ----------------
+@app.get("/api/kb/list")
+def kb_list(q: str = "", protocol: str = "", limit: int = 200):
+    return respond(kb.list_entries(q, protocol, limit))
+
+
+@app.get("/api/kb/match")
+def kb_match(protocol: str = "", text: str = "", q: str = "", limit: int = 3):
+    items = kb.match(protocol, text or q, limit)
+    return ok(matches=items, entries=items)
+
+
+@app.post("/api/kb/save")
+async def kb_save(request: Request):
+    return respond(kb.save_entry(await _body(request)))
+
+
+@app.get("/api/kb/{kid}")
+def kb_get(kid: str):
+    return respond(kb.get_entry(kid))
+
+
+@app.delete("/api/kb/{kid}")
+def kb_delete(kid: str):
+    return respond(kb.remove_entry(kid))
+
+
+# ---------------- HTTP 调试 ----------------
+@app.post("/api/http/send")
+async def http_send(request: Request):
+    # 网络层失败也是「请求结果」，统一 200 返回；输入校验类错误仍走 400
+    res = http_client.request(await _body(request))
+    if res.get("validation"):
+        res.pop("validation", None)
+        return JSONResponse(content=res, status_code=400)
+    return JSONResponse(content=res, status_code=200)
+
+
+@app.get("/api/http/templates")
+def http_templates():
+    return respond(http_client.get_templates())
+
+
+@app.get("/api/http/history")
+def http_history(limit: int = 30):
+    return respond(http_client.history(limit))
+
+
+@app.delete("/api/http/history")
+def http_history_clear():
+    return respond(http_client.clear_history())
+
+
+@app.get("/api/http/history/{hid}")
+def http_history_detail(hid: str):
+    return respond(http_client.history_detail(hid))
+
+
+@app.get("/api/http/settings")
+def http_settings_get():
+    return respond(http_client.get_settings())
+
+
+@app.post("/api/http/settings")
+async def http_settings_save(request: Request):
+    return respond(http_client.save_settings(await _body(request)))
+
+
+# ---------------- 在线更新 ----------------
+@app.get("/api/update/status")
+def update_status():
+    return respond(update.status())
+
+
+@app.post("/api/update/check")
+def update_check():
+    return respond(update.check())
+
+
+@app.post("/api/update/download")
+def update_download():
+    return respond(update.download())
+
+
+@app.post("/api/update/install")
+def update_install():
+    return respond(update.install())
 
 
 # ---------------- 审计 ----------------

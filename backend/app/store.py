@@ -54,6 +54,20 @@ class JsonStore:
 # ---------- 具体存储 ----------
 
 DEFAULT_SETTINGS: dict = {
+    # 与 v1.1.9 前端对齐的设置项
+    "encoding": "UTF-8",
+    "autoSftp": True,
+    "reconnect": True,
+    "logKeep": "7 天",
+    "scale": "100%",
+    "closeAction": "直接退出",
+    "checkUpdate": True,
+    "rememberWindow": True,
+    "alwaysOnTop": False,
+    "darkTheme": False,
+    "sshSnippets": [],
+    "serialHistory": [],
+    # 兼容旧键
     "theme": "dark",
     "ssh_encoding": "utf-8",
     "serial_encoding": "utf-8",
@@ -64,6 +78,9 @@ DEFAULT_SETTINGS: dict = {
     "update_auto_check": True,
 }
 
+# 不允许通过 /api/settings 写入的保留键
+_RESERVED_SETTINGS = {"ok", "error"}
+
 _settings = JsonStore("settings.json", DEFAULT_SETTINGS)
 _records = JsonStore("records.json", [])
 _modbus_points = JsonStore("modbus_points.json", [])
@@ -71,6 +88,7 @@ _s7_points = JsonStore("s7_points.json", [])
 _scenarios = JsonStore("scenarios.json", [])
 _scenario_runs = JsonStore("scenario_runs.json", [])
 _kb = JsonStore("kb.json", [])
+_http = JsonStore("http.json", {"form": {"host": "", "insecure": False}, "history": []})
 
 
 def settings() -> dict:
@@ -80,10 +98,12 @@ def settings() -> dict:
 
 
 def save_settings(patch: dict) -> dict:
+    """合并写入设置：允许任意自定义键（前端还会存 modbusForm/serialForm 等表单快照）。"""
     def _upd(d):
         for k, v in (patch or {}).items():
-            if k in DEFAULT_SETTINGS:
-                d[k] = v
+            if not isinstance(k, str) or k in _RESERVED_SETTINGS:
+                continue
+            d[k] = v
     _settings.update(_upd)
     return settings()
 
@@ -136,9 +156,20 @@ def save_kb_items(rows: list) -> list:
     return _kb.write(rows)
 
 
+def http_data() -> dict:
+    d = _http.read() or {}
+    d.setdefault("form", {"host": "", "insecure": False})
+    d.setdefault("history", [])
+    return d
+
+
+def save_http_data(data: dict) -> dict:
+    return _http.write(data)
+
+
 def reset_all_for_tests() -> None:
     """测试辅助：重置内存缓存路径（通常在更换 UTW_DATA_DIR 后调用）。"""
-    global _settings, _records, _modbus_points, _s7_points, _scenarios, _scenario_runs, _kb
+    global _settings, _records, _modbus_points, _s7_points, _scenarios, _scenario_runs, _kb, _http
     _settings = JsonStore("settings.json", DEFAULT_SETTINGS)
     _records = JsonStore("records.json", [])
     _modbus_points = JsonStore("modbus_points.json", [])
@@ -146,3 +177,4 @@ def reset_all_for_tests() -> None:
     _scenarios = JsonStore("scenarios.json", [])
     _scenario_runs = JsonStore("scenario_runs.json", [])
     _kb = JsonStore("kb.json", [])
+    _http = JsonStore("http.json", {"form": {"host": "", "insecure": False}, "history": []})

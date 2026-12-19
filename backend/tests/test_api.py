@@ -129,10 +129,9 @@ def fake_session(client):
 def test_health_and_settings(client):
     r = client.get("/api/health").json()
     assert r["ok"] and r["version"] == "1.1.9"
-    r = client.post("/api/settings", json={"theme": "light", "bogus": 1}).json()
-    assert r["ok"] and r["settings"]["theme"] == "light"
-    assert "bogus" not in r["settings"]
-    assert client.get("/api/settings").json()["settings"]["theme"] == "light"
+    r = client.post("/api/settings", json={"darkTheme": True, "bogus": 1}).json()
+    assert r["ok"] and r["darkTheme"] is True
+    assert client.get("/api/settings").json()["darkTheme"] is True
 
 
 def test_records_crud_and_password_redaction(client):

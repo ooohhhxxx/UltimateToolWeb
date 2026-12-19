@@ -22,6 +22,8 @@ class SerialManager:
         self._connected = False
         self._tx = 0
         self._rx = 0
+        self._rx_buf = bytearray()
+        self._rx_total = 0
         self._encoding = "utf-8"
         self._subs: list[queue.Queue] = []
         self._reader: threading.Thread | None = None
@@ -137,6 +139,7 @@ class SerialManager:
             self._encoding = meta["encoding"]
             self._tx = 0
             self._rx = 0
+            self._rx_buf.clear()
             stop = threading.Event()
             self._stop = stop
             t = threading.Thread(target=self._reader_loop, args=(ser, stop), name="serial-reader", daemon=True)
@@ -179,6 +182,10 @@ class SerialManager:
                     if ser is not self._ser:
                         return
                     self._rx += len(data)
+                    self._rx_buf.extend(data)
+                    if len(self._rx_buf) > 65536:
+                        del self._rx_buf[: len(self._rx_buf) - 65536]
+                    self._rx_total += len(data)
                 self._broadcast(bytes(data))
             elif not n:
                 # 串口 timeout / 测试用的非阻塞对象：稍等，避免空转
@@ -243,6 +250,23 @@ class SerialManager:
             if self._meta:
                 self._meta["encoding"] = enc
         return ok(encoding=enc)
+
+    # ---------- 接收游标（供场景编排做「发一条、等回包」） ----------
+    def rx_mark(self) -> int:
+        with self._lock:
+            return self._rx_total
+
+    def rx_since(self, mark: int) -> bytes:
+        """返回 mark 之后新收到的字节；缓冲区滚动丢弃的部分自动按剩余部分返回。"""
+        with self._lock:
+            if not self._rx_buf:
+                return b""
+            start = self._rx_total - len(self._rx_buf)
+            if mark <= start:
+                return bytes(self._rx_buf)
+            if mark >= self._rx_total:
+                return b""
+            return bytes(self._rx_buf[mark - start:])
 
     # ---------- WebSocket 订阅 ----------
     def subscribe(self) -> queue.Queue:
