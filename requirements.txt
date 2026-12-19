@@ -1,0 +1,20 @@
+# 后端运行依赖（Python 3.11+，开发验证使用 3.13）
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+starlette==1.11.1
+pydantic==2.14.4
+paramiko==5.1.0
+pyserial==3.5
+pymodbus==3.16.3
+python-snap7==3.8.0
+httpx==0.29.0
+python-multipart==0.0.37
+
+# 测试
+pytest==9.2.0
+
+# 桌面壳（可选：不装则用 --no-window 或系统浏览器打开）
+pywebview>=5.0
+
+# 打包（可选）
+pyinstaller>=6.0

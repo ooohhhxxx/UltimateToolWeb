@@ -1,0 +1,100 @@
+# -*- coding: utf-8 -*-
+"""桌面壳入口：后台启动 FastAPI 服务，用 pywebview 打开原生窗口。
+
+用法：
+    python desktop.py                 启动窗口
+    python desktop.py --no-window     只启动服务并打印访问地址（浏览器打开）
+    python desktop.py --port 8000     指定端口（默认随机空闲端口）
+
+打包后（PyInstaller）由 exe 直接调用本入口，前端静态资源位于 _MEIPASS/static。
+"""
+from __future__ import annotations
+
+import argparse
+import socket
+import sys
+import threading
+import time
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+APP_TITLE = "调试工具 UltimateToolWeb"
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _wait_health(url: str, timeout: float = 30.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url + "api/health", timeout=1.5) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.15)
+    return False
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="UltimateToolWeb 桌面版")
+    parser.add_argument("--port", type=int, default=0, help="监听端口（0 表示自动选择）")
+    parser.add_argument("--no-window", action="store_true", help="不打开桌面窗口，仅启动服务")
+    args = parser.parse_args()
+
+    port = args.port or _free_port()
+    url = f"http://127.0.0.1:{port}/"
+
+    import uvicorn
+    from main import app
+
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, name="uvicorn", daemon=True)
+    thread.start()
+
+    if not _wait_health(url):
+        print("后端服务启动失败", file=sys.stderr)
+        return 1
+
+    print(f"{APP_TITLE} 已启动：{url}")
+
+    if args.no_window:
+        try:
+            while thread.is_alive():
+                thread.join(timeout=0.5)
+        except KeyboardInterrupt:
+            pass
+        server.should_exit = True
+        return 0
+
+    try:
+        import webview
+    except Exception:  # 没装 pywebview 时退回系统浏览器
+        webbrowser.open(url)
+        try:
+            while thread.is_alive():
+                thread.join(timeout=0.5)
+        except KeyboardInterrupt:
+            pass
+        server.should_exit = True
+        return 0
+
+    webview.create_window(APP_TITLE, url, width=1320, height=840, min_size=(980, 640))
+    try:
+        webview.start()
+    finally:
+        server.should_exit = True
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
