@@ -1,0 +1,260 @@
+# -*- coding: utf-8 -*-
+"""串口管理：打开/关闭、后台读线程、WebSocket 广播、发送与统计。"""
+from __future__ import annotations
+
+import codecs
+import queue
+import threading
+import time
+
+from ..contract import fail, ok
+
+PARITIES = ("N", "E", "O", "M", "S")
+BYTESIZES = (5, 6, 7, 8)
+STOPBITS = (1, 1.5, 2)
+
+
+class SerialManager:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._ser = None
+        self._meta: dict = {}
+        self._connected = False
+        self._tx = 0
+        self._rx = 0
+        self._encoding = "utf-8"
+        self._subs: list[queue.Queue] = []
+        self._reader: threading.Thread | None = None
+        self._stop: threading.Event | None = None
+        # 测试钩子：callable(**kwargs) -> 具备 read/write/close/in_waiting 的串口对象
+        self._factory = None
+
+    # ---------- 串口枚举 ----------
+    def ports(self) -> dict:
+        try:
+            from serial.tools import list_ports
+
+            items = []
+            for p in list_ports.comports():
+                items.append(
+                    {
+                        "device": p.device,
+                        "description": getattr(p, "description", "") or "",
+                        "hwid": getattr(p, "hwid", "") or "",
+                    }
+                )
+            return ok(ports=items)
+        except Exception as e:  # noqa: BLE001
+            return fail(f"枚举串口失败：{e}")
+
+    # ---------- 连接 ----------
+    def _build(self, cfg: dict):
+        port = str(cfg.get("port") or "").strip()
+        if not port:
+            raise ValueError("请选择串口")
+        try:
+            baudrate = int(cfg.get("baudrate") or 115200)
+        except (TypeError, ValueError):
+            raise ValueError("波特率必须是整数") from None
+        if baudrate <= 0:
+            raise ValueError("波特率必须大于 0")
+        bytesize = int(cfg.get("bytesize") or 8)
+        if bytesize not in BYTESIZES:
+            raise ValueError("数据位只能是 5/6/7/8")
+        parity = str(cfg.get("parity") or "N").upper()
+        if parity not in PARITIES:
+            raise ValueError("校验位只能是 N/E/O/M/S")
+        stopbits = float(cfg.get("stopbits") or 1)
+        if stopbits not in STOPBITS:
+            raise ValueError("停止位只能是 1/1.5/2")
+        encoding = str(cfg.get("encoding") or "utf-8")
+        try:
+            codecs.lookup(encoding)
+        except LookupError:
+            raise ValueError(f"不支持的编码：{encoding}") from None
+        kwargs = dict(
+            port=port,
+            baudrate=baudrate,
+            bytesize=bytesize,
+            parity=parity,
+            stopbits=stopbits,
+            timeout=0.1,
+        )
+        if self._factory is not None:
+            ser = self._factory(**kwargs)
+        else:
+            import serial
+
+            ser = serial.Serial(**kwargs)
+        return ser, {
+            "port": port,
+            "baudrate": baudrate,
+            "bytesize": bytesize,
+            "parity": parity,
+            "stopbits": stopbits,
+            "encoding": encoding,
+        }
+
+    def _close_locked(self) -> None:
+        ser = self._ser
+        stop = self._stop
+        reader = self._reader
+        self._ser = None
+        self._connected = False
+        self._meta = {}
+        self._stop = None
+        self._reader = None
+        if stop is not None:
+            stop.set()
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+        if reader is not None and reader is not threading.current_thread():
+            try:
+                reader.join(timeout=1.0)
+            except Exception:
+                pass
+
+    def disconnect(self) -> dict:
+        with self._lock:
+            self._close_locked()
+        return ok(connected=False)
+
+    def connect(self, cfg: dict) -> dict:
+        if not isinstance(cfg, dict):
+            return fail("参数格式不正确")
+        with self._lock:
+            self._close_locked()
+            try:
+                ser, meta = self._build(cfg)
+            except Exception as e:  # noqa: BLE001
+                return fail(f"串口打开失败：{e}")
+            self._ser = ser
+            self._meta = meta
+            self._connected = True
+            self._encoding = meta["encoding"]
+            self._tx = 0
+            self._rx = 0
+            stop = threading.Event()
+            self._stop = stop
+            t = threading.Thread(target=self._reader_loop, args=(ser, stop), name="serial-reader", daemon=True)
+            self._reader = t
+            t.start()
+            return ok(connected=True, **meta)
+
+    # ---------- 读线程 ----------
+    def _broadcast(self, item) -> None:
+        with self._lock:
+            subs = list(self._subs)
+        for q in subs:
+            try:
+                q.put_nowait(item)
+            except queue.Full:
+                pass
+
+    def _reader_loop(self, ser, stop: threading.Event) -> None:
+        while not stop.is_set():
+            try:
+                n = getattr(ser, "in_waiting", 0) or 0
+                data = ser.read(n or 1)
+            except Exception as e:  # noqa: BLE001
+                if stop.is_set():
+                    return
+                with self._lock:
+                    if ser is not self._ser:
+                        return
+                    self._ser = None
+                    self._connected = False
+                    self._meta = {}
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                self._broadcast({"type": "closed", "message": f"串口已断开：{e}"})
+                return
+            if data:
+                with self._lock:
+                    if ser is not self._ser:
+                        return
+                    self._rx += len(data)
+                self._broadcast(bytes(data))
+            elif not n:
+                # 串口 timeout / 测试用的非阻塞对象：稍等，避免空转
+                time.sleep(0.01)
+
+    def status(self) -> dict:
+        with self._lock:
+            return ok(connected=self._connected, meta=dict(self._meta), stats={"tx": self._tx, "rx": self._rx})
+
+    # ---------- 发送 / 编码 ----------
+    def send(self, body: dict) -> dict:
+        if not isinstance(body, dict):
+            return fail("参数格式不正确")
+        text = body.get("text")
+        if text is None:
+            text = ""
+        as_hex = bool(body.get("hex"))
+        newline = bool(body.get("newline"))
+        with self._lock:
+            ser = self._ser
+            if ser is None or not self._connected:
+                return fail("串口未打开")
+            enc = self._encoding
+        try:
+            if as_hex:
+                cleaned = "".join(str(text).split())
+                if cleaned.lower().startswith("0x"):
+                    cleaned = cleaned[2:]
+                if len(cleaned) % 2:
+                    raise ValueError("十六进制字节数必须为偶数")
+                data = bytes.fromhex(cleaned)
+            else:
+                data = str(text).encode(enc)
+                if newline and not as_hex:
+                    data += b"\r\n"
+        except ValueError as e:
+            return fail(f"发送内容格式不正确：{e}")
+        except Exception as e:  # noqa: BLE001
+            return fail(f"编码失败：{e}")
+        try:
+            with self._lock:
+                if ser is not self._ser:
+                    return fail("串口未打开")
+                ser.write(data)
+                try:
+                    ser.flush()
+                except Exception:
+                    pass
+                self._tx += len(data)
+            return ok(bytes=len(data), hex=data.hex(" ").upper())
+        except Exception as e:  # noqa: BLE001
+            return fail(f"串口发送失败：{e}")
+
+    def set_encoding(self, body: dict) -> dict:
+        enc = str((body or {}).get("encoding") or "utf-8")
+        try:
+            codecs.lookup(enc)
+        except LookupError:
+            return fail(f"不支持的编码：{enc}")
+        with self._lock:
+            self._encoding = enc
+            if self._meta:
+                self._meta["encoding"] = enc
+        return ok(encoding=enc)
+
+    # ---------- WebSocket 订阅 ----------
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=1024)
+        with self._lock:
+            self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            if q in self._subs:
+                self._subs.remove(q)
+
+
+manager = SerialManager()

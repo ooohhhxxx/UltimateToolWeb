@@ -19,6 +19,9 @@ from app import store
 from app.contract import fail, ok, respond
 from app.paths import APP_NAME, APP_VERSION, static_dir
 from app.services import audit
+from app.services.modbus import manager as modbus
+from app.services.s7 import manager as s7
+from app.services.serial_service import manager as serial
 from app.services.ssh import guess_mime, manager as ssh
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
@@ -268,6 +271,180 @@ async def sftp_zip(request: Request):
         name += ".zip"
     return Response(content=data, media_type="application/zip",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+# ---------------- Modbus ----------------
+async def _body(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+@app.post("/api/modbus/connect")
+async def modbus_connect(request: Request):
+    return respond(await asyncio.to_thread(modbus.connect, await _body(request)))
+
+
+@app.post("/api/modbus/disconnect")
+def modbus_disconnect():
+    return respond(modbus.disconnect())
+
+
+@app.get("/api/modbus/status")
+def modbus_status():
+    return respond(modbus.status())
+
+
+@app.post("/api/modbus/read")
+async def modbus_read(request: Request):
+    b = await _body(request)
+    return respond(await asyncio.to_thread(
+        modbus.read, b.get("kind", ""), b.get("addr"), b.get("count", 1), b.get("unit_id", 1)
+    ))
+
+
+@app.post("/api/modbus/write")
+async def modbus_write(request: Request):
+    b = await _body(request)
+    return respond(await asyncio.to_thread(
+        modbus.write, b.get("kind", ""), b.get("addr"), b.get("value"), b.get("unit_id", 1)
+    ))
+
+
+@app.get("/api/modbus/points")
+def modbus_points():
+    return respond(modbus.points())
+
+
+@app.post("/api/modbus/points")
+async def modbus_points_save(request: Request):
+    return respond(modbus.save_points(await _body(request)))
+
+
+# ---------------- S7 ----------------
+@app.post("/api/s7/connect")
+async def s7_connect(request: Request):
+    return respond(await asyncio.to_thread(s7.connect, await _body(request)))
+
+
+@app.post("/api/s7/disconnect")
+def s7_disconnect():
+    return respond(s7.disconnect())
+
+
+@app.get("/api/s7/status")
+def s7_status():
+    return respond(s7.status())
+
+
+@app.post("/api/s7/read")
+async def s7_read(request: Request):
+    b = await _body(request)
+    return respond(await asyncio.to_thread(
+        s7.read, b.get("address", ""), b.get("count", 1), b.get("value_type", "AUTO")
+    ))
+
+
+@app.post("/api/s7/write")
+async def s7_write(request: Request):
+    b = await _body(request)
+    return respond(await asyncio.to_thread(
+        s7.write, b.get("address", ""), b.get("value"), b.get("value_type", "AUTO"), b.get("count", 1)
+    ))
+
+
+@app.post("/api/s7/read-many")
+async def s7_read_many(request: Request):
+    b = await _body(request)
+    return respond(await asyncio.to_thread(s7.read_many, b.get("items")))
+
+
+@app.post("/api/s7/read-bytes")
+async def s7_read_bytes(request: Request):
+    b = await _body(request)
+    return respond(await asyncio.to_thread(s7.read_bytes, b.get("address", ""), b.get("length", 32)))
+
+
+@app.get("/api/s7/points")
+def s7_points():
+    return respond(s7.points())
+
+
+@app.post("/api/s7/points")
+async def s7_points_save(request: Request):
+    return respond(s7.save_points(await _body(request)))
+
+
+# ---------------- 串口 ----------------
+@app.get("/api/serial/ports")
+def serial_ports():
+    return respond(serial.ports())
+
+
+@app.post("/api/serial/connect")
+async def serial_connect(request: Request):
+    return respond(await asyncio.to_thread(serial.connect, await _body(request)))
+
+
+@app.post("/api/serial/disconnect")
+def serial_disconnect():
+    return respond(serial.disconnect())
+
+
+@app.get("/api/serial/status")
+def serial_status():
+    return respond(serial.status())
+
+
+@app.post("/api/serial/send")
+async def serial_send(request: Request):
+    return respond(await asyncio.to_thread(serial.send, await _body(request)))
+
+
+@app.post("/api/serial/encoding")
+async def serial_encoding(request: Request):
+    return respond(serial.set_encoding(await _body(request)))
+
+
+@app.websocket("/api/serial/stream")
+async def serial_stream(ws: WebSocket):
+    await ws.accept()
+    q = serial.subscribe()
+
+    async def _sender():
+        while True:
+            try:
+                item = await asyncio.to_thread(q.get, True, 0.5)
+            except Exception:
+                continue
+            if isinstance(item, (bytes, bytearray)):
+                await ws.send_bytes(bytes(item))
+            else:
+                await ws.send_json(item)
+
+    async def _receiver():
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                return
+
+    send_task = asyncio.create_task(_sender())
+    recv_task = asyncio.create_task(_receiver())
+    try:
+        done, pending = await asyncio.wait({send_task, recv_task}, return_when=asyncio.FIRST_COMPLETED)
+        for t in pending:
+            t.cancel()
+    finally:
+        for t in (send_task, recv_task):
+            if not t.done():
+                t.cancel()
+        serial.unsubscribe(q)
+        try:
+            await ws.close()
+        except Exception:
+            pass
 
 
 # ---------------- 审计 ----------------
