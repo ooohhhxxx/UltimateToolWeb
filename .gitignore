@@ -1,0 +1,15 @@
+.workbuddy/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+Thumbs.db
+.DS_Store
+.release.json
+.release_id
+
+# 安装包不进本仓库：Gitee 仓库配额（git + 附件合计 1GB）很紧张，
+# 25MB 的 exe 每发一版就永久留在历史里，删都删不掉。
+# 备用下载改由独立仓库 tool-site-mirror 托管（GitHub Pages，不推 Gitee），
+# 每次发版只覆盖那一个文件，主站这边保持干净。
+UltimateToolWeb-Setup.exe

@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>调试工具 - SSH / Modbus / S7 / 串口 四合一</title>
+<link rel="icon" href="./favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="./favicon.ico">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:"Microsoft YaHei","Segoe UI",sans-serif;background:#0f172a;color:#e8eef7;line-height:1.7}
+a{text-decoration:none}
+nav{display:flex;justify-content:space-between;align-items:center;padding:16px 40px;background:rgba(15,23,42,.85);backdrop-filter:blur(8px);position:sticky;top:0;z-index:10;border-bottom:1px solid #1e293b}
+nav .logo{font-size:20px;font-weight:bold;color:#38bdf8}
+nav a.link{color:#a3b1c6;margin-left:24px}
+nav a.link:hover{color:#fff}
+.hero{padding:76px 20px 64px;background:radial-gradient(ellipse at top,#1e3a8a33,transparent),#0f172a}
+.hero-inner{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:1.02fr 1fr;gap:52px;align-items:center;text-align:left}
+.hero-shot{border:1px solid #3b4a61;border-radius:12px;overflow:hidden;background:#131c2e}
+.hero-shot img{display:block;width:100%;height:auto}
+.hero-acts{display:flex;align-items:center;gap:14px;margin-top:30px;flex-wrap:wrap}
+.hero-acts .btn,.hero-acts .btn-doc{margin:0}
+@media(max-width:980px){.hero-inner{grid-template-columns:1fr;gap:32px;text-align:center}.hero-acts{justify-content:center}.meta{margin-left:auto;margin-right:auto}}
+.hero h1{font-size:46px;line-height:1.15;font-weight:800;color:#f1f5f9;letter-spacing:-.5px}
+.hero p.sub{margin-top:16px;font-size:18px;color:#a3b1c6}
+.btn{display:inline-block;margin-top:36px;padding:16px 52px;font-size:19px;font-weight:600;color:#fff;background:#2563eb;border-radius:999px;box-shadow:0 6px 20px rgba(37,99,235,.28);transition:background .2s,box-shadow .2s}
+.btn:hover{background:#1d4ed8;box-shadow:0 8px 24px rgba(37,99,235,.4)}
+.btn-doc{background:transparent;border:2px solid #38bdf8;color:#38bdf8;box-shadow:none;margin-left:16px}
+.btn-doc:hover{background:rgba(56,189,248,.15);box-shadow:0 14px 36px rgba(56,189,248,.2)}
+.meta{display:flex;flex-wrap:wrap;justify-content:center;gap:0 12px;margin:18px auto 0;width:fit-content;padding:7px 16px;background:#1a2334;border:1px solid #3b4a61;border-radius:999px;font-size:12.5px;color:#a3b1c6}
+.mirror-tip{margin-top:6px;font-size:12px;color:#7b8a9e}
+.mirror-tip a{color:#2563eb;text-decoration:underline}
+.section-title{text-align:center;font-size:30px;margin:60px 0 10px;color:#f1f5f9}
+.section-sub{text-align:center;color:#7b8a9e;margin-bottom:36px}
+.features{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;max-width:1100px;margin:0 auto;padding:0 20px}
+.features .card:last-child{grid-column:span 2}
+.card{background:#1e293b;border:1px solid #3b4a61;border-radius:14px;padding:22px 24px;transition:border-color .2s}
+.card:hover{border-color:#38bdf8}
+.card .icon{width:22px;height:22px;color:#38bdf8}
+.card .icon svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round;display:block}
+.card h3{margin:12px 0 9px;font-size:16px;font-weight:600;color:#f1f5f9}
+.card ul{margin-top:10px;padding-left:20px;color:#a3b1c6;font-size:14px}
+.compare{max-width:900px;margin:0 auto;padding:0 20px}
+.compare table{width:100%;border-collapse:collapse;background:#1e293b;border:1px solid #3b4a61;border-radius:12px;overflow:hidden}
+.compare th,.compare td{padding:12px 16px;text-align:left;border-bottom:1px solid #3b4a61;font-size:14px}
+.compare th{background:#253449;color:#f1f5f9}
+.compare td{color:#a3b1c6}
+.compare tr:last-child td{border-bottom:0}
+.release{max-width:800px;margin:0 auto 30px;padding:0 20px}
+.rel-head{display:flex;align-items:center;gap:12px;padding-bottom:10px;border-bottom:1px solid #1e293b;margin-bottom:2px}
+.rel-ver{font-size:21px;font-weight:800;color:#38bdf8}
+.rel-date{color:#7b8a9e;font-size:13px}
+.rel-badge{font-size:12px;padding:2px 10px;border-radius:999px;background:#064e3b;color:#6ee7b7}
+.updates .row{display:flex;gap:14px;padding:12px 0;border-bottom:1px solid #1e293b}
+.updates .tag{flex:0 0 64px;height:26px;line-height:26px;text-align:center;border-radius:6px;font-size:12px;font-weight:bold;background:#1e3a8a;color:#93c5fd}
+.updates .tag.new{background:#064e3b;color:#6ee7b7}
+.updates .tag.fix{background:#4c1d24;color:#fca5a5}
+.updates .txt{color:#cbd5e1;font-size:15px}
+.steps{max-width:800px;margin:0 auto;padding:0 20px}
+.step{display:flex;gap:16px;margin-bottom:22px}
+.step .num{flex:0 0 36px;height:36px;border-radius:50%;background:#2563eb;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:bold}
+.step .txt{color:#cbd5e1}
+.notice{max-width:800px;margin:40px auto;padding:20px 26px;background:#42200633;border:1px solid #b45309;border-radius:12px;color:#fbbf24;font-size:14px}
+.update-hint{max-width:860px;margin:0 auto 26px;padding:15px 20px;background:#1c2537;border:1px solid #3b4a61;border-radius:16px;display:flex;gap:18px;align-items:center}
+.update-hint .uh-icon{width:20px;height:20px;color:#7b8a9e;flex:0 0 auto}
+.update-hint .uh-icon svg{width:20px;height:20px;stroke:currentColor;stroke-width:1.6;fill:none}
+.update-hint .uh-text{flex:1}
+.update-hint .uh-text strong{color:#f1f5f9;font-size:17px}
+.update-hint .uh-text p{color:#a3b1c6;font-size:14px;margin-top:4px}
+.update-hint .uh-btn{flex:0 0 auto;padding:11px 22px;border-radius:999px;background:#2563eb;color:#fff;font-size:14px;font-weight:bold}
+.update-hint .uh-btn:hover{background:#1d4ed8}
+footer{text-align:center;padding:40px 20px;color:#475569;font-size:13px;border-top:1px solid #1e293b;margin-top:60px}
+footer a{color:#7b8a9e;text-decoration:underline}
+@media(max-width:640px){.update-hint{flex-direction:column;align-items:flex-start}.rel-head{flex-wrap:wrap}.hero h1{font-size:36px}.btn,.btn-doc{display:block;margin:14px auto 0;max-width:320px}}
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="logo">🛠 调试工具</div>
+  <div>
+    <a class="link" href="#features">功能介绍</a>
+    <a class="link" href="#compare">与旧版区别</a>
+    <a class="link" href="#changelog">更新内容</a>
+    <a class="link" href="#usage">使用方法</a>
+    <a class="link" href="#download">立即下载</a>
+  </div>
+</nav>
+
+<header class="hero" id="download">
+  <div class="hero-inner">
+    <div class="hero-copy">
+      <h1>调试工具</h1>
+      <p class="sub">五协议一个窗口：SSH / Modbus / S7 / 串口 / HTTP —— 调试、写入、留痕一次做完</p>
+      <div class="hero-acts">
+        <a class="btn" href="https://gitee.com/ooohhhxxx/tool-site-web/releases/download/latest/UltimateToolWeb-Setup.exe">立即免费下载</a>
+        <a class="btn btn-doc" href="./SOP.html">查看操作手册</a>
+      </div>
+      <p class="meta">版本 v1.1.9 · 2026-12-13 · Windows 10/11 x64 · 23 MB · 免费</p>
+      <p class="mirror-tip"><strong>gitee 打不开？</strong>改用 <a href="https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe">备用下载</a>（GitHub Pages，同一安装包、同一 SHA256） ｜ 历史版本见 <a href="https://gitee.com/ooohhhxxx/tool-site-web/releases">Release 页</a>；版本清单见 <a href="./version.json">version.json</a>（含 SHA256 校验值）</p>
+    </div>
+    <div class="hero-shot">
+      <img src="./images/hero-ssh.png" alt="SSH 远程管理界面：左侧连接记录，中间终端，右侧远程文件面板" width="1082" height="660" loading="eager">
+    </div>
+  </div>
+</header>
+
+<div class="update-hint">
+  <div class="uh-icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="4" width="18" height="12" rx="1.6"/><path d="M8 20h8M12 16v4"/></svg></div>
+  <div class="uh-text">
+    <strong>是独立桌面软件，不是网页</strong>
+    <p>双击安装后弹出的是原生 Windows 窗口：没有地址栏、没有标签栏，也不打开浏览器。界面由 Vue 3 渲染，本地服务只监听 127.0.0.1，不上传任何数据。</p>
+  </div>
+  <a class="uh-btn" href="./SOP.html">看安装说明</a>
+</div>
+
+<h2 class="section-title" id="features">核心功能</h2>
+<p class="section-sub">沿用经典 Tk 版的能力，换一套现代界面与独立窗口形态</p>
+<div class="features">
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg></div>
+    <h3>独立桌面窗口</h3>
+    <ul>
+      <li>原生 WebView2 窗口，无地址栏 / 标签栏，独立任务栏图标</li>
+      <li>单实例：再双击一次会把已有窗口还原并前置，不会开出第二个进程</li>
+      <li>窗口位置与大小自动记忆，下次启动原样恢复</li>
+      <li>终端与远程文件之间有可拖动分割条，双击恢复默认比例</li>
+      <li>窄窗口自动改成上下堆叠，不会把终端挤成一条</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10l3 3-3 3M13 16h4"/></svg></div>
+    <h3>SSH 远程管理</h3>
+    <ul>
+      <li>多会话标签，每个会话独立的 xterm.js 终端与编码设置</li>
+      <li>终端支持选中复制、字号缩放、窗口大小自适应</li>
+      <li>SFTP 远程文件：列目录、上传、下载、新建目录、删除、过滤、上级</li>
+      <li>服务端没有 sftp-server 时自动降级为纯终端，不影响使用</li>
+      <li>连接记录加密保存密码，一键免密连接；右键可编辑已保存的记录</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/><path d="M12 7.2v3.8M12 11l-5.4 5.6M12 11l5.4 5.6"/></svg></div>
+    <h3>Modbus TCP / RTU</h3>
+    <ul>
+      <li>连接 / 断开、超时设置、快速读写线圈与保持寄存器</li>
+      <li>监控点位分组批量轮询，报文日志实时记录</li>
+      <li>十进制 / 十六进制 / 有符号显示</li>
+      <li>兼容 pymodbus 新旧版本的 count 参数差异</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg></div>
+    <h3>S7 PLC 调试</h3>
+    <ul>
+      <li>原生西门子 S7 协议（ISO-on-TCP，端口 102），纯 Python 实现，无需 snap7.dll</li>
+      <li>支持 DB / M / I / Q 存储区，地址写法与博途一致（DB1.DBW0、M10.0、Q0.1）</li>
+      <li>BOOL / BYTE / WORD / INT / DWORD / DINT / REAL，写入支持多值与位数组</li>
+      <li>批量读：多个点位合并为一次请求；块读取后按偏移解析结构</li>
+      <li>RTU / ASCII：串口从站直连，串口/波特率/数据位/校验/停止位可配</li>
+      <li>地址表轮询、十六进制显示、读写日志带耗时；机架/槽位可配</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c3.2 3.6 3.2 14.4 0 18"/><path d="M12 3c-3.2 3.6-3.2 14.4 0 18"/></svg></div>
+    <h3>HTTP 调试</h3>
+    <ul>
+      <li>替代 Postman 调现场接口：GET/POST/PUT/DELETE，请求头行编辑，body 支持 JSON</li>
+      <li>内置海康 RCS-2000 模板（任务下发 / 继续 / 取消 / 绑定解绑），填 IP 就能发</li>
+      <li>自签名证书一键跳过校验；自动生成 X-lr-request-id 并回显，方便与对方日志对账</li>
+      <li>响应显示状态码 / 耗时 / 字节数；历史可回填，只回填不重发（避免误触发设备动作）</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v4a6 6 0 0 1-12 0V8z"/><path d="M12 18v3"/></svg></div>
+    <h3>串口调试</h3>
+    <ul>
+      <li>端口自动枚举，波特率 / 数据位 / 校验 / 停止位 / 编码可配</li>
+      <li>HEX 与文本双向收发，定时循环发送、发送历史</li>
+      <li>接收区实时刷新与暂停，TX / RX 字节计数</li>
+      <li>增量解码，中文不乱码</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 3l7 3v6c0 4.6-3 7.6-7 9-4-1.4-7-4.4-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></div>
+    <h3>写操作审计</h3>
+    <ul>
+      <li>Modbus / S7 写入记录「改前 → 改后」、结果与失败原因，写前自动读一次原值</li>
+      <li>SFTP 删除 / 重命名 / 改权限 / 保存 / 上传、串口发送、SSH 远程命令同样留痕</li>
+      <li>按协议、时间、关键字筛选；失败记录整行标红；默认保留 90 天，全程本地</li>
+      <li>只读模式一键拦下所有设备写入与文件修改，适合培训、陪产、远程指导</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="3.5" width="6.5" height="5" rx="1.2"/><rect x="14.5" y="3.5" width="6.5" height="5" rx="1.2"/><rect x="8" y="15.5" width="6.5" height="5" rx="1.2"/><path d="M9.5 6h5M17.7 8.5v2.2a1.6 1.6 0 0 1-1.6 1.6H13a1.6 1.6 0 0 0-1.6 1.6v1.6"/></svg></div>
+    <h3>场景编排</h3>
+    <ul>
+      <li>多种步骤跨协议串联：SSH / Modbus / S7 / 串口 / HTTP</li>
+      <li>每步可断言（等于/区间/包含/正则…）、重试、超时、失败是否继续</li>
+      <li>上一步的取值存成变量，用 <code>${名称}</code> 传进后面的地址或 URL</li>
+      <li>一键复跑，逐步结果 + Markdown 报告导出，运行历史留最近 200 次</li>
+      <li>步骤只调用已连好的连接，不把设备凭据写进场景文件</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5V5.5z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5z"/><path d="M8 7h8M8 10.5h5"/></svg></div>
+    <h3>诊断知识库</h3>
+    <ul>
+      <li>16 条内置条目：SFTP 子系统缺失、RTU 超时、02/03 异常码、CRC 干扰…</li>
+      <li>场景某步失败时自动按报错文本匹配，把原因与处置贴在结果旁</li>
+      <li>按现象、关键词搜索，可按协议过滤</li>
+      <li>可自己加条目；内置条目不可改，升级不会被覆盖</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="3" width="8" height="8" rx="1.8"/><rect x="13" y="3" width="8" height="8" rx="1.8"/><rect x="3" y="13" width="8" height="8" rx="1.8"/><path d="M17 13v8M13 17h8"/></svg></div>
+    <h3>插件系统</h3>
+    <ul>
+      <li>沿用经典 Tk 版的插件契约，现有插件可直接复用</li>
+      <li>内置 3 个示例插件、9 个动作：SSH 批处理 / Modbus 扫描 / 串口 HEX</li>
+      <li>支持加载、启停、后台执行、停止任务与实时日志流</li>
+      <li>用户插件目录优先级更高，可覆盖内置版本</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="icon"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-6"/><path d="M4.5 11.5v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-6"/></svg></div>
+    <h3>设置与数据</h3>
+    <ul>
+      <li>默认编码、界面缩放、连接记录、窗口几何均可持久化</li>
+      <li>所有配置只写在本机用户目录，不联网、不收集个人信息</li>
+      <li>启动日志落盘，排障时可查看完整堆栈</li>
+      <li>内置在线更新：自动检查、国内镜像优先多源下载、SHA256 校验、一键安装</li>
+      <li>提供命令行环境变量用于固定端口、无浏览器 / 多开等调试场景</li>
+    </ul>
+  </div>
+</div>
+
+<h2 class="section-title" id="compare">与经典 Tk 版的区别</h2>
+<p class="section-sub">两个版本是独立安装包，可同时安装、互不影响</p>
+<div class="compare">
+  <table>
+    <tr><th>对比项</th><th>经典 Tk 版</th><th>本桌面版</th></tr>
+    <tr><td>界面技术</td><td>Python Tkinter</td><td>Vue 3 + WebView2 原生窗口</td></tr>
+    <tr><td>运行形态</td><td>单一桌面进程</td><td>本地 uvicorn 服务 + 原生窗口（仅监听 127.0.0.1）</td></tr>
+    <tr><td>安装包</td><td>UltimateTool.exe（v1.6.8）</td><td>UltimateToolWeb-Setup.exe（v1.0.19）</td></tr>
+    <tr><td>AppId / 安装目录</td><td>独立</td><td>独立，与旧版不冲突</td></tr>
+    <tr><td>依赖</td><td>无额外运行时</td><td>系统自带 WebView2 Runtime（Win10/11 通常已预装）</td></tr>
+    <tr><td>在线更新</td><td>软件内检查并下载</td><td>已支持：设置页检查、多源下载、SHA256 校验、一键安装</td></tr>
+    <tr><td>SSH / Modbus / 串口 / 插件</td><td>已实现</td><td>已实现，接口与参数保持一致</td></tr>
+    <tr><td>西门子 S7</td><td>不支持</td><td>已支持：DB / M / I / Q 读写、批量读、块解析、地址表轮询</td></tr>
+  </table>
+</div>
+
+<h2 class="section-title" id="changelog">更新内容</h2>
+<div class="release">
+  <div class="rel-head">
+    <span class="rel-ver">v1.1.9</span>
+    <span class="rel-date">2026-12-13</span>
+    <span class="rel-badge">当前版本</span>
+  </div>
+  <div class="updates">
+    <div class="row"><div class="tag">修复</div><div class="txt">发版流程加固：安装包里「页面引用的脚本是否真的在包内」现在会被检查。上一版出现的白屏，就是这类「包体积对得上、内容却缺件」的问题。</div></div>
+    <div class="row"><div class="tag">内测</div><div class="txt">打包前强制清空前端产物目录，从空目录开始构建；被代码有意忽略的异常也会在调试日志里留一条记录，方便定位现场问题。</div></div>
+  </div>
+</div>
+<div class="release">
+  <div class="rel-head">
+    <span class="rel-ver">v1.1.8</span>
+    <span class="rel-date">2026-12-13</span>
+    
+  </div>
+  <div class="updates">
+    <div class="row"><div class="tag">修复</div><div class="txt">修复 v1.1.7 打开后整窗白屏。原因是那次的安装包里，页面引用的脚本文件没有被正确打进去，浏览器拿到 404 后什么都没渲染。</div></div>
+    <div class="row"><div class="tag">加固</div><div class="txt">发版校验现在会检查「页面引用的每个脚本/样式文件是否真的在包里」，这类「包体积对得上但内容缺件」的坏包以后会被拦在发布前。</div></div>
+  </div>
+</div>
+<div class="release">
+  <div class="rel-head">
+    <span class="rel-ver">v1.1.7</span>
+    <span class="rel-date">2026-12-11</span>
+    
+  </div>
+  <div class="updates">
+    <div class="row"><div class="tag">安全</div><div class="txt">给页面加上内容安全策略（CSP）。界面上看不出变化，作用是万一有内容被注入，也限制它只能加载本程序自己的脚本，不能往外连。</div></div>
+    <div class="row"><div class="tag">内测</div><div class="txt">重构了「安装更新后断开设备连接」那段：原来它反向依赖主程序内部状态，现在改为由调用方注入收尾动作，这条路径终于能被测试覆盖。</div></div>
+    <div class="row"><div class="tag">修复</div><div class="txt">接口模板（海康 RCS-2000）此前没有任何测试，现已补上结构和端点校验。</div></div>
+  </div>
+</div>
+
+<p style="text-align:center;margin:26px 0 10px">
+  <a class="cl-back" style="color:#38bdf8;font-size:14px;text-decoration:none" href="./changelog.html">查看全部 67 个版本 →</a>
+</p>
+
+<h2 class="section-title" id="usage">使用方法</h2>
+<p class="section-sub">只需三步，即可上手</p>
+<div class="steps">
+  <div class="step"><div class="num">1</div><div class="txt">点击页面顶部「立即免费下载」，得到 <code>UltimateToolWeb-Setup.exe</code>。</div></div>
+  <div class="step"><div class="num">2</div><div class="txt">双击安装包一路「下一步」完成安装（可勾选创建桌面快捷方式）。旧版 Tk 版不用卸载。</div></div>
+  <div class="step"><div class="num">3</div><div class="txt">从桌面或开始菜单打开 <strong>调试工具</strong>，程序自动在本机起服务并弹出窗口；左侧切换 SSH / Modbus / S7 PLC / 串口调试 / HTTP 调试 / 审计日志 / 插件 / 场景编排 / 诊断知识库 / 设置十个页面，<code>Ctrl+1~9</code> 可快速切到前九页。设置页「软件更新」区会自动检查新版本，发现新版可一键下载安装。</div></div>
+  <div class="step"><div class="num">4</div><div class="txt">详细操作步骤、数据存放位置与故障排查，见 <a href="./SOP.html" style="color:#38bdf8;text-decoration:underline">标准操作程序（SOP）</a>。</div></div>
+</div>
+
+<div class="notice">
+  ⚠️ 温馨提示：本软件为个人开发的免费工具，未购买数字签名证书，部分杀毒软件（如 Windows Defender、360）可能误报，请添加信任后使用。运行时需要系统已安装 <strong>Microsoft Edge WebView2 Runtime</strong>（Windows 10/11 一般自带）；软件只监听 127.0.0.1，不访问外网、不收集个人信息。设置页中「最小化到托盘」「断线自动重连」「日志保留天数」目前仍为界面占位项，尚未接入后端。
+</div>
+
+<footer>
+  © 2026 调试工具 · 个人免费软件 ｜
+  <a href="https://github.com/ooohhhxxx/tool-site-web">GitHub 仓库</a> ·
+  <a href="https://gitee.com/ooohhhxxx/tool-site-web">Gitee 仓库</a> ·
+  <a href="./version.json">版本清单</a>
+</footer>
+
+</body>
+</html>

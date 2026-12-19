@@ -1,0 +1,24 @@
+{
+  "version": "1.1.9",
+  "date": "2026-12-13",
+  "name": "调试工具",
+  "file": "UltimateToolWeb-Setup.exe",
+  "url": "https://gitee.com/ooohhhxxx/tool-site-web/releases/download/latest/UltimateToolWeb-Setup.exe",
+  "size": 23248103,
+  "sha256": "22e7511d009f6c027b101e422ecfd8d4e5064eabad9a83381f5c7688622d461c",
+  "mirrors": [
+    {
+      "name": "Gitee 国内镜像（最新版）",
+      "url": "https://gitee.com/ooohhhxxx/tool-site-web/releases/download/latest/UltimateToolWeb-Setup.exe"
+    },
+    {
+      "name": "GitHub Pages 备用镜像（gitee 打不开时用）",
+      "url": "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe"
+    },
+    {
+      "name": "Gitee 固定版本 v1.1.9",
+      "url": "https://gitee.com/ooohhhxxx/tool-site-web/releases/download/v1.1.9/UltimateToolWeb-Setup.exe"
+    }
+  ],
+  "notes": "v1.1.9：发版校验增加包内资源一致性检查；打包前强制清空前端产物；异常静默处留调试痕迹。"
+}
