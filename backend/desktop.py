@@ -140,6 +140,13 @@ def main() -> int:
         server.should_exit = True
         return 0
 
+    # 允许页面触发下载（导出 CSV/JSON/Markdown、配置备份、SFTP 大文件保存等）。
+    # pywebview 默认 ALLOW_DOWNLOADS=False 会直接取消 DownloadStarting，桌面版所有导出按钮将无声失效。
+    try:
+        webview.settings["ALLOW_DOWNLOADS"] = True
+    except Exception:
+        pass
+
     webview.create_window(APP_TITLE, url, width=1320, height=840, min_size=(980, 640))
     try:
         icon = _icon_path()
