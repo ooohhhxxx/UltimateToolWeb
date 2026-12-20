@@ -37,7 +37,7 @@ UltimateToolWeb/
   frontend/
     v1.1.9-dist/             原版 v1.1.9 前端构建产物（发布默认使用）
     src/                     自研 Vue3 界面（可选，默认不构建）
-  scripts/                   开发与发布脚本
+  scripts/                   开发与发布脚本（patch_frontend.py：原版前端最小补丁，构建前自动执行）
   UltimateToolWeb.spec       PyInstaller 配置（打包 static 与 app/data）
   requirements.txt           后端依赖
 ```
@@ -84,6 +84,10 @@ scripts\build_release.bat
 
 - 版本号位于 `backend/app/paths.py` 的 `APP_VERSION`（当前 `1.1.9`）。
 - 更新检查读取 `version.json`（`version` / `url` / `size` / `notes` / `date` / `sha256` / `mirrors`），候选源：Gitee 原始文件、GitHub Pages `tool-site-web`、`tool-site-mirror`，可用环境变量 `UTW_UPDATE_FEED` 覆盖。
+
+## 对原版前端的少量增强
+
+- **设置 → 快捷键「选中即复制」开关**：原版该行只有说明文字（自动复制常开）。补丁后该行右侧有可切换开关，状态存 `localStorage["utweb.term.autoCopy"]`（默认开启），关闭后终端选中文字不再自动进剪贴板，Ctrl+C / 右键菜单复制仍可用。实现：`scripts/patch_frontend.py` 给 `index-DXWJOkhb.js` 的选中回调加开关判断，`assets/utw-settings-fix.js` 注入开关 UI。
 
 ## 与原版的已知差异
 

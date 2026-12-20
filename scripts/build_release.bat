@@ -9,6 +9,11 @@ if not exist frontend\v1.1.9-dist\index.html (
   exit /b 1
 )
 
+echo [1.5/3] 打前端补丁（选中即复制开关，幂等）...
+set PY0=python
+if exist .venv\Scripts\python.exe set PY0=.venv\Scripts\python.exe
+"%PY0%" scripts\patch_frontend.py || exit /b 1
+
 echo [2/3] 复制静态资源到 backend\static...
 if exist backend\static rmdir /s /q backend\static
 xcopy /e /i /q frontend\v1.1.9-dist backend\static >nul || exit /b 1
