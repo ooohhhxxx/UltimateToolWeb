@@ -91,8 +91,9 @@ scripts\build_release.bat
 
 - AppId 沿用 `{C7E91A24-3B58-4D16-9F02-8A6D5E4B1C33}`，可直接覆盖升级旧版，不会产生重复卸载项
 - 按用户安装到 `%LOCALAPPDATA%\Programs\UltimateToolWeb`（无需管理员）
-- 桌面快捷方式「调试工具」、开始菜单「调试工具 桌面版」下的「调试工具」「卸载」
-- 控制面板卸载项名称「调试工具 1.1.9 桌面版」，卸载程序 `unins000.exe`
+- 桌面快捷方式「调试工具」、开始菜单「调试工具」组下的「调试工具」「卸载」
+- 控制面板卸载项名称「调试工具」（显示版本 1.1.9），卸载程序 `unins000.exe`
+- 窗口标题与 exe/快捷方式图标：标题「调试工具」，图标使用 `assets/app.ico`（exe 资源 + 运行时窗口图标）
 - 安装向导为简体中文，安装完成可选直接运行
 
 ## 版本与更新
@@ -102,6 +103,7 @@ scripts\build_release.bat
 
 ## 对原版前端的少量增强
 
+- **窗口标题/图标与安装名称**：窗口标题与页面标题只保留「调试工具」；exe 与快捷方式使用 `assets/app.ico` 图标。
 - **设置 → 快捷键「选中即复制」开关**：原版该行只有说明文字（自动复制常开）。补丁后该行右侧有可切换开关，状态存 `localStorage["utweb.term.autoCopy"]`（默认开启），关闭后终端选中文字不再自动进剪贴板，Ctrl+C / 右键菜单复制仍可用。实现：`scripts/patch_frontend.py` 给 `index-DXWJOkhb.js` 的选中回调加开关判断，`assets/utw-settings-fix.js` 注入开关 UI。
 
 ## 与原版的已知差异

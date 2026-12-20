@@ -12,12 +12,15 @@ from pathlib import Path
 ROOT = Path(SPECPATH).resolve()
 STATIC = ROOT / "backend" / "static"
 APP_DATA = ROOT / "backend" / "app" / "data"
+APP_ICON = ROOT / "assets" / "app.ico"
 
 datas = []
 if STATIC.is_dir():
     datas.append((str(STATIC), "static"))
 if APP_DATA.is_dir():
     datas.append((str(APP_DATA), "app/data"))
+if APP_ICON.is_file():
+    datas.append((str(APP_ICON), "assets"))
 
 hiddenimports = [
     "app", "app.contract", "app.paths", "app.store",
@@ -56,6 +59,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="UltimateToolWeb",
+    icon=str(APP_ICON) if APP_ICON.is_file() else None,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

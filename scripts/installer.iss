@@ -2,7 +2,7 @@
 ; 与原版 v1.1.9 安装程序保持一致的 AppId、安装目录、快捷方式与卸载项名称。
 ; 用法：ISCC.exe scripts\installer.iss   产物：dist\UltimateToolWeb-Setup.exe
 
-#define MyAppName "调试工具 桌面版"
+#define MyAppName "调试工具"
 #ifndef MyAppVersion
   #define MyAppVersion "1.1.9"
 #endif
@@ -15,17 +15,18 @@
 AppId={#MyAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName={#MyAppName} {#MyAppVersion}
+AppVerName={#MyAppName}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 VersionInfoVersion={#MyAppVersion}.0
 VersionInfoProductName=调试工具
-VersionInfoDescription=调试工具 {#MyAppVersion} 安装程序
+VersionInfoDescription=调试工具 安装程序
 VersionInfoCompany={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\UltimateToolWeb
-DefaultGroupName=调试工具 桌面版
+DefaultGroupName=调试工具
+UsePreviousGroup=no
 AllowNoIcons=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -34,7 +35,7 @@ OutputDir=..\dist
 OutputBaseFilename=UltimateToolWeb-Setup
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
-UninstallDisplayName=调试工具 {#MyAppVersion} 桌面版
+UninstallDisplayName=调试工具
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -57,3 +58,11 @@ Name: "{autodesktop}\调试工具"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "运行 调试工具(&R)"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// 升级旧版时清理旧的开始菜单组（旧版名为「调试工具 桌面版」），只保留「调试工具」
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    DelTree(ExpandConstant('{userprograms}\调试工具 桌面版'), True, True, True);
+end;

@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-APP_TITLE = "调试工具 UltimateToolWeb"
+APP_TITLE = "调试工具"
 
 
 def _ensure_streams() -> None:
@@ -50,6 +50,20 @@ def _ensure_streams() -> None:
         sys.stdout = stream
     if sys.stderr is None:
         sys.stderr = stream
+
+
+def _icon_path() -> str | None:
+    """窗口/任务栏图标：冻结态在 _MEIPASS/assets，源码态在工程 assets/。"""
+    bases = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bases.append(Path(meipass))
+    bases.extend([ROOT.parent, ROOT])
+    for base in bases:
+        p = base / "assets" / "app.ico"
+        if p.is_file():
+            return str(p)
+    return None
 
 
 def _free_port() -> int:
@@ -128,7 +142,11 @@ def main() -> int:
 
     webview.create_window(APP_TITLE, url, width=1320, height=840, min_size=(980, 640))
     try:
-        webview.start()
+        icon = _icon_path()
+        if icon:
+            webview.start(icon=icon)
+        else:
+            webview.start()
     finally:
         server.should_exit = True
     return 0
