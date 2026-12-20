@@ -1,0 +1,145 @@
+[
+ {
+  "id": 1,
+  "slug": "ssh-sftp-eof-negotiation",
+  "title": "SSH 能登录但 SFTP 报 EOF during negotiation",
+  "protocol": "ssh",
+  "symptoms": "SSH 命令能执行，切到文件页报 EOF during negotiation；下载/上传全部失败",
+  "cause": "目标设备（交换机、工控机、嵌入式 Linux）没有安装 sftp-server 子系统，SSH 通道建立后在开 SFTP 会话时被服务端关闭。不是网络问题，也不是密码问题。",
+  "remedy": "改用 SSH 命令方式操作文件（cat/ls/dd/base64 走 exec）；或在设备上启用 SFTP 子系统（修改 sshd_config 的 Subsystem sftp 行）。本工具里 SFTP 与终端是独立通道，SFTP 不可用不影响终端。",
+  "tags": "sftp,eof during negotiation,子系统,交换机,工控机",
+  "builtin": 1
+ },
+ {
+  "id": 2,
+  "slug": "ssh-kex-algorithm",
+  "title": "SSH 协商失败：no acceptable kex algorithm",
+  "protocol": "ssh",
+  "symptoms": "连接直接失败，日志里有 Unable to agree on a key exchange / no acceptable kex algorithm",
+  "cause": "老设备只支持 SHA-1 系算法（diffie-hellman-group1/14-sha1、ssh-rsa），paramiko 4 起已移除这些算法。",
+  "remedy": "把 paramiko 锁到 4 以下（本工具 requirements 已锁 3.5.1）；或在设备上启用较新的 KEX（diffie-hellman-group14-sha256）。",
+  "tags": "kex,key exchange,sha1,paramiko,算法协商",
+  "builtin": 1
+ },
+ {
+  "id": 3,
+  "slug": "ssh-auth-failed",
+  "title": "SSH 认证失败（Authentication failed）",
+  "protocol": "ssh",
+  "symptoms": "TCP 能连上、握手到认证阶段失败，提示 Authentication failed / Bad authentication type",
+  "cause": "用户名或密码错、账号被锁、设备只允许密钥登录、或该账号没有 shell 权限。",
+  "remedy": "确认账号与权限（部分设备 root 需先 enable）；改用密钥登录；确认设备未限制来源 IP 或并发会话数。",
+  "tags": "认证,authentication,密码,密钥,权限",
+  "builtin": 1
+ },
+ {
+  "id": 4,
+  "slug": "ssh-timeout-refused",
+  "title": "SSH 连接超时 / 连接被拒绝",
+  "protocol": "ssh",
+  "symptoms": "连接卡住到超时，或立刻报 Connection refused / No route to host",
+  "cause": "IP/端口写错、设备未开机、网段不通、防火墙拦 22 端口，或 sshd 未启动。",
+  "remedy": "先 ping 通、再 telnet 22 端口；确认 sshd 在跑（很多设备默认关 SSH）；改过端口的设备要显式填端口。",
+  "tags": "超时,timeout,refused,端口,防火墙,网段",
+  "builtin": 1
+ },
+ {
+  "id": 5,
+  "slug": "modbus-rtu-timeout",
+  "title": "Modbus RTU 读取超时（无响应）",
+  "protocol": "modbus",
+  "symptoms": "TCP 正常但 RTU/ASCII 一直超时，或偶发成功；串口有发送无接收",
+  "cause": "从站地址错、波特率/数据位/校验位/停止位与设备不一致、A/B 线接反、缺终端电阻、RS485 转换器供电不足。",
+  "remedy": "先用串口调试页发原始帧确认有回包；核对从站地址（1–247）与串口参数；A/B 对调试一次；长距离加 120Ω 终端电阻。",
+  "tags": "rtu,485,超时,从站地址,波特率,终端电阻,接线",
+  "builtin": 1
+ },
+ {
+  "id": 6,
+  "slug": "modbus-illegal-address",
+  "title": "Modbus 异常码 02（Illegal Data Address）",
+  "protocol": "modbus",
+  "symptoms": "读取返回异常码 02，或提示非法数据地址",
+  "cause": "地址偏移错。手册里写 40001 是「第 1 个保持寄存器」，协议帧里要用 0 基地址 0；部分设备还要求按字/双字对齐。",
+  "remedy": "把手册地址减 1 再试；确认寄存器区（0x/1x/3x/4x）与功能码匹配；双字量确认高低字顺序。",
+  "tags": "异常码02,illegal data address,地址偏移,40001,寄存器",
+  "builtin": 1
+ },
+ {
+  "id": 7,
+  "slug": "modbus-illegal-value",
+  "title": "Modbus 异常码 03（Illegal Data Value）",
+  "protocol": "modbus",
+  "symptoms": "写入返回异常码 03；读正常、写就报错",
+  "cause": "写入值超出寄存器范围（如 16 位寄存器写 70000）、写入只读寄存器、或多寄存器写入的数量/字节数不匹配。",
+  "remedy": "核对寄存器位宽与取值范围；确认该地址可写（保持寄存器 vs 输入寄存器）；多寄存器写入时注意字节序与数量。",
+  "tags": "异常码03,illegal data value,只读,范围,位宽",
+  "builtin": 1
+ },
+ {
+  "id": 8,
+  "slug": "modbus-crc-error",
+  "title": "Modbus RTU 偶发 CRC 校验错 / 帧不完整",
+  "protocol": "modbus",
+  "symptoms": "时好时坏，日志里 CRC error、帧长度不足、粘包",
+  "cause": "电磁干扰、波特率偏高、线缆过长或屏蔽未接地、转换器质量差、多主站同时轮询。",
+  "remedy": "降波特率（9600）、缩短线缆、屏蔽层单端接地、加终端电阻；确认总线上只有一个主站在轮询。",
+  "tags": "crc,校验错,干扰,粘包,屏蔽,波特率",
+  "builtin": 1
+ },
+ {
+  "id": 9,
+  "slug": "modbus-port-busy",
+  "title": "串口被占用（COM 口打不开）",
+  "protocol": "serial",
+  "symptoms": "打开串口报 PermissionError / 拒绝访问，或 RTU 与串口调试不能同时用",
+  "cause": "同一 COM 口被本工具的另一个页面占用（串口调试页与 Modbus RTU 页互斥），或被其他软件（组态软件、串口助手）占着。",
+  "remedy": "先关掉另一页的串口，再打开目标页；关掉系统里其他占用该口的程序；USB 转串口拔插后端口号可能变化，重新选择端口。",
+  "tags": "串口占用,com,拒绝访问,permission,互斥",
+  "builtin": 1
+ },
+ {
+  "id": 10,
+  "slug": "s7-rack-slot",
+  "title": "S7 连接被拒绝 / 连不上（rack、slot 不对）",
+  "protocol": "s7",
+  "symptoms": "TCP 102 通，但连接被拒或超时；抓包能看到 COTP 连接请求被断开",
+  "cause": "机架/槽号不匹配：S7-1200/1500 常用 0/0 或 0/1，S7-300 常见 0/2；也可能是 PLC 未开启 PUT/GET 允许访问。",
+  "remedy": "按 CPU 型号试 rack/slot 组合；在 TIA Portal 里勾选「允许来自远程伙伴的 PUT/GET 通信访问」；确认 102 端口未被防火墙拦。",
+  "tags": "s7,rack,slot,1200,1500,put/get,tia",
+  "builtin": 1
+ },
+ {
+  "id": 11,
+  "slug": "s7-db-access",
+  "title": "S7 读 DB 块报「地址越界 / 不允许访问」",
+  "protocol": "s7",
+  "symptoms": "读 M/I/Q 正常，读 DB 报错或读到全 0",
+  "cause": "DB 块未开启「非优化访问」（优化块没有绝对地址），或偏移/长度超出 DB 大小。",
+  "remedy": "在 TIA 里把 DB 属性改为「优化的块访问 = 否」；核对 DB 号与字节偏移、长度。",
+  "tags": "db,数据块,优化访问,越界,偏移",
+  "builtin": 1
+ },
+ {
+  "id": 12,
+  "slug": "serial-no-response",
+  "title": "串口发得出去、收不到回包",
+  "protocol": "serial",
+  "symptoms": "串口页能看到发送字节，接收区一直空；设备无任何反应",
+  "cause": "TX/RX 接反、波特率或校验位不对、设备需要流控（RTS/CTS）、命令缺少结束符（\\r\\n）、设备处于本地/手动模式。",
+  "remedy": "TX/RX 对调试一次；确认 8N1 与波特率；补上 \\r\\n 或设备要求的结束符；用「十六进制发送」发一条设备手册里的示例帧验证链路。",
+  "tags": "串口,无响应,tx,rx,波特率,结束符,流控",
+  "builtin": 1
+ },
+ {
+  "id": 13,
+  "slug": "http-status-4xx",
+  "title": "HTTP 步骤返回 4xx/5xx",
+  "protocol": "http",
+  "symptoms": "场景里 HTTP GET 断言状态码失败，返回 401/403/404/500",
+  "cause": "缺鉴权头、路径错、服务端内部错误；部分平台要求先登录拿 token。",
+  "remedy": "补 Authorization 头；确认路径与端口；401/403 先在浏览器里验证凭据；5xx 看平台日志而不是调工具。",
+  "tags": "http,401,403,404,500,鉴权,token",
+  "builtin": 1
+ }
+]

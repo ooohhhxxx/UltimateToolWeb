@@ -1,119 +1,80 @@
 # -*- coding: utf-8 -*-
 """HTTP 调试：发送任意 HTTP 请求（现场设备/RCS 接口联调），带模板、历史与设置。
 
-与其它模块不同：网络层失败（连不上、超时、证书错误）是「请求结果」而不是接口错误，
-所以 send() 始终返回 200 + {"ok": false, "error": ...}，前端会把 error 显示在响应区。
+契约对齐 v1.1.9：
+- POST /api/http/send → 始终 HTTP 200：
+    拿到响应（含 4xx/5xx）→ {"ok": true, "status", "reason", "headers", "body", "body_bytes", "truncated",
+                              "binary", "encoding", "content_encoding", "elapsed_ms", "url", "request_id", "value"}
+    传输失败/参数错          → {"ok": false, "error", "status": null, "elapsed_ms", "request_id", "body": "", ...}
+- GET  /api/http/templates → {"templates": [...]}（4 个 RCS-2000 模板，数据在 app/data/http_templates.json）
+- GET  /api/http/settings  → {"form": {...}}；POST → {"ok": true}
+- GET  /api/http/history?limit → {"items": [摘要]}；GET /api/http/history/{id} → 详情；DELETE → {"ok": true}
+- 历史记录：{id(自增整数), ts, method, url, status, ok(1|0), duration_ms, request_id, req_headers, req_body,
+            resp_headers, resp_body, error}
+- 审计：proto "http"，action "http_<method>"，target=url，new_value=req_body，host=hostname:port
 """
 from __future__ import annotations
 
 import json
+import ssl
+import threading
 import time
 import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
 
-from ..contract import fail, ok
-from ..store import http_data, save_http_data
+from .. import store
+from ..contract import ApiError
 from . import audit
 
-MAX_RESP_BODY = 200 * 1024  # 200KB，超出截断
+MAX_RESP_BODY = 512 * 1024
 MAX_HISTORY = 100
 
 _TEXT_CT = (
     "text/", "application/json", "application/xml", "application/javascript",
     "application/x-www-form-urlencoded", "+json", "+xml", "application/problem+json",
 )
+_DATA = Path(__file__).resolve().parent.parent / "data" / "http_templates.json"
+_lock = threading.RLock()
 
 
 def _templates() -> list[dict]:
-    rcs_headers = {
-        "Content-Type": "application/json",
-        "Accept": "*/*",
-        "X-lr-version": "4.1",
-    }
-    return [
-        {
-            "id": "rcs-task-submit",
-            "name": "RCS 提交搬运任务",
-            "method": "POST",
-            "basePath": "/rcs/rtas",
-            "path": "/api/robot/controller/task/submit",
-            "headers": dict(rcs_headers),
-            "bodyText": json.dumps({
-                "reqCode": "REQ-001",
-                "reqTime": "2026-12-19 10:00:00",
-                "clientCode": "WCS001",
-                "tokenCode": "TOKEN001",
-                "warehouseCode": "WH01",
-                "taskCode": "TASK001",
-                "type": "1",
-                "priority": "0",
-                "podCode": "P001",
-                "startNode": "N001",
-                "endNode": "N002",
-                "action": "up",
-            }, ensure_ascii=False, indent=2),
-            "insecureDefault": True,
-            "autoRequestId": True,
-        },
-        {
-            "id": "rcs-task-cancel",
-            "name": "RCS 取消任务",
-            "method": "POST",
-            "basePath": "/rcs/rtas",
-            "path": "/api/robot/controller/task/cancel",
-            "headers": dict(rcs_headers),
-            "bodyText": json.dumps({"reqCode": "REQ-002", "taskCodes": ["TASK001"]}, ensure_ascii=False, indent=2),
-            "insecureDefault": True,
-            "autoRequestId": True,
-        },
-        {
-            "id": "rcs-agv-status",
-            "name": "RCS 查询 AGV 状态",
-            "method": "POST",
-            "basePath": "/rcs/rtas",
-            "path": "/api/robot/controller/agv/status",
-            "headers": dict(rcs_headers),
-            "bodyText": json.dumps({"reqCode": "REQ-003"}, ensure_ascii=False),
-            "insecureDefault": True,
-            "autoRequestId": True,
-        },
-        {
-            "id": "basic-get",
-            "name": "简单 GET 探测",
-            "method": "GET",
-            "basePath": "",
-            "path": "/",
-            "headers": {"Accept": "*/*"},
-            "bodyText": "",
-            "insecureDefault": True,
-            "autoRequestId": False,
-        },
-    ]
+    try:
+        return json.loads(_DATA.read_text(encoding="utf-8"))
+    except Exception:
+        return []
 
 
 def get_templates() -> dict:
-    return ok(templates=_templates())
+    return {"templates": _templates()}
 
 
 def get_settings() -> dict:
-    return ok(form=http_data().get("form") or {})
+    return {"form": store.http_data().get("form") or {}}
 
 
 def save_settings(body: dict) -> dict:
     form = (body or {}).get("form", body)
     if not isinstance(form, dict):
-        return fail("参数格式不正确", validation=True)
-    data = http_data()
+        raise ApiError("参数格式不正确")
+    data = store.http_data()
     cur = dict(data.get("form") or {})
-    for k in ("host", "insecure", "auto_request_id", "base_path", "timeout"):
-        if k in form:
-            cur[k] = form[k]
+    cur.update(form)
     data["form"] = cur
-    save_http_data(data)
-    return ok(form=cur)
+    store.save_http_data(data)
+    return {"ok": True}
 
 
-def _history() -> list:
-    return http_data().get("history") or []
+def _history_rows() -> list:
+    return store.http_data().get("history") or []
+
+
+def _summary(h: dict) -> dict:
+    return {
+        "id": h.get("id"), "ts": h.get("ts"), "method": h.get("method"), "url": h.get("url"),
+        "status": h.get("status"), "ok": h.get("ok"), "duration_ms": h.get("duration_ms"),
+        "request_id": h.get("request_id") or "", "error": h.get("error") or "",
+    }
 
 
 def history(limit: int = 30) -> dict:
@@ -121,31 +82,26 @@ def history(limit: int = 30) -> dict:
         limit = max(1, min(int(limit or 30), MAX_HISTORY))
     except (TypeError, ValueError):
         limit = 30
-    items = []
-    for h in reversed(_history()[-MAX_HISTORY:]):
-        items.append({
-            "id": h.get("id"), "ts": h.get("ts"),
-            "ok": h.get("ok"), "status": h.get("status"),
-            "method": h.get("method"), "url": h.get("url"),
-            "duration_ms": h.get("duration_ms"),
-        })
-        if len(items) >= limit:
-            break
-    return ok(items=items)
+    items = [_summary(h) for h in reversed(_history_rows())][:limit]
+    return {"items": items}
 
 
-def history_detail(hid: str) -> dict:
-    for h in _history():
-        if h.get("id") == hid:
-            return ok(**h)
-    return fail("历史记录不存在")
+def history_detail(hid) -> dict:
+    try:
+        want = int(hid)
+    except (TypeError, ValueError):
+        raise ApiError("历史记录不存在", 404) from None
+    for h in _history_rows():
+        if int(h.get("id") or 0) == want:
+            return dict(h)
+    raise ApiError("历史记录不存在", 404)
 
 
 def clear_history() -> dict:
-    data = http_data()
+    data = store.http_data()
     data["history"] = []
-    save_http_data(data)
-    return ok(cleared=True)
+    store.save_http_data(data)
+    return {"ok": True}
 
 
 def _hexdump(data: bytes) -> str:
@@ -160,91 +116,141 @@ def _hexdump(data: bytes) -> str:
 
 def _is_text_type(ct: str) -> bool:
     ct = (ct or "").lower()
-    return any(t in ct for t in _TEXT_CT)
+    return (not ct) or any(t in ct for t in _TEXT_CT)
 
 
-def request(body: dict, *, record_history: bool | None = None) -> dict:
-    """执行一次 HTTP 请求。返回值 ok=True 表示拿到了响应（无论状态码），ok=False 表示传输层失败。"""
-    if not isinstance(body, dict):
-        return fail("参数格式不正确", validation=True)
+def _charset_of(ct: str) -> str:
+    for part in (ct or "").split(";")[1:]:
+        k, _, v = part.strip().partition("=")
+        if k.strip().lower() == "charset" and v.strip():
+            return v.strip().strip('"').strip("'")
+    return ""
+
+
+def _host_of(url: str) -> str:
+    try:
+        sp = urlsplit(url)
+        host = sp.hostname or ""
+        if sp.port:
+            return f"{host}:{sp.port}"
+        return host
+    except Exception:
+        return ""
+
+
+def _friendly_error(exc: Exception) -> str:
+    name = exc.__class__.__name__.lower()
+    text = str(exc) or exc.__class__.__name__
+    import httpx
+
+    if isinstance(exc, (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout)) or isinstance(exc, TimeoutError):
+        return "连接超时：网络不通或对方未响应"
+    if isinstance(exc, (httpx.ConnectError, ConnectionError, OSError)) and "timed out" in text.lower():
+        return "连接超时：网络不通或对方未响应"
+    if isinstance(exc, ssl.SSLCertVerificationError) or "certificate" in text.lower() or "CERTIFICATE_VERIFY_FAILED" in text:
+        return f"证书校验失败：{text}（可勾选跳过证书校验）"
+    if isinstance(exc, httpx.ConnectError):
+        low = text.lower()
+        if "refused" in low or "拒绝" in text:
+            return f"连接被拒绝：{text}"
+        if "getaddrinfo" in low or "name or service" in low or "nodename" in low:
+            return f"域名解析失败：{text}"
+        if "timed out" in low or "timeout" in low:
+            return "连接超时：网络不通或对方未响应"
+        return f"连接失败：{text}"
+    if isinstance(exc, httpx.HTTPError):
+        return f"请求失败：{text}"
+    return f"请求失败：{text}"
+
+
+def _add_history(rec: dict) -> None:
+    with _lock:
+        data = store.http_data()
+        rows = list(data.get("history") or [])
+        next_id = max([0] + [int(r.get("id") or 0) for r in rows if isinstance(r, dict)]) + 1
+        rec = {"id": next_id, **rec}
+        rows.append(rec)
+        data["history"] = rows[-MAX_HISTORY:]
+        try:
+            store.save_http_data(data)
+        except Exception:
+            pass
+
+
+def request(body: dict) -> dict:
+    """执行一次 HTTP 请求；返回原版契约结构（不抛业务异常，始终 200）。"""
+    body = body if isinstance(body, dict) else {}
     method = str(body.get("method") or "GET").upper()
     if method not in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
-        return fail(f"不支持的请求方法：{method}", validation=True)
+        method = "GET"
     url = str(body.get("url") or "").strip()
-    if not url.lower().startswith(("http://", "https://")):
-        return fail("URL 必须以 http:// 或 https:// 开头", validation=True)
     headers_in = body.get("headers") if isinstance(body.get("headers"), dict) else {}
     headers = {str(k).strip(): str(v) for k, v in headers_in.items() if str(k).strip()}
     raw_body = body.get("body")
-    payload = None
-    if raw_body not in (None, "") and method not in ("GET", "HEAD"):
-        payload = raw_body.encode("utf-8") if isinstance(raw_body, str) else bytes(raw_body)
+    req_body_text = "" if raw_body is None else (raw_body if isinstance(raw_body, str) else str(raw_body))
     try:
         timeout = float(body.get("timeout") or 10)
     except (TypeError, ValueError):
         timeout = 10.0
-    timeout = max(0.5, min(timeout, 120.0))
+    timeout = max(0.1, min(timeout, 120.0))
     insecure = bool(body.get("insecure"))
     auto_rid = bool(body.get("auto_request_id"))
-    if record_history is None:
-        record_history = body.get("save_history", True)
-    save_hist = bool(record_history)
+    save_hist = bool(body.get("save_history", True))
 
+    def _record_and_audit(res: dict, req_headers: dict):
+        ok_flag = bool(res.get("ok"))
+        if save_hist:
+            _add_history({
+                "ts": time.time(), "method": method, "url": url,
+                "status": res.get("status"), "ok": 1 if ok_flag else 0,
+                "duration_ms": int(res.get("elapsed_ms") or 0),
+                "request_id": res.get("request_id") or "",
+                "req_headers": req_headers, "req_body": req_body_text,
+                "resp_headers": res.get("headers") or {} if ok_flag else {},
+                "resp_body": (res.get("body") or "") if ok_flag else "",
+                "error": "" if ok_flag else (res.get("error") or ""),
+            })
+        try:
+            audit.log("http", f"http_{method.lower()}", target=url, new_value=req_body_text[:1000],
+                      ok=ok_flag, error="" if ok_flag else (res.get("error") or ""), host=_host_of(url))
+        except Exception:
+            pass
+
+    def _fail(msg: str, rid: str = "") -> dict:
+        res = {
+            "ok": False, "error": msg, "status": None, "elapsed_ms": 0, "request_id": rid,
+            "body": "", "body_bytes": 0, "reason": "", "headers": {}, "truncated": False,
+            "binary": False, "encoding": "", "content_encoding": "", "url": url, "value": "",
+        }
+        _record_and_audit(res, headers)
+        return res
+
+    # URL 校验
+    try:
+        sp = urlsplit(url)
+    except Exception:
+        sp = None
+    if not sp or sp.scheme.lower() not in ("http", "https") or not sp.hostname:
+        return _fail("URL 必须是 http:// 或 https:// 且包含主机名")
+
+    # request-id
     request_id = ""
-    lower_keys = {k.lower(): k for k in headers}
-    manual_rid = headers.get(lower_keys.get("x-lr-request-id", ""), "") if "x-lr-request-id" in lower_keys else ""
-    if auto_rid and not str(manual_rid).strip():
-        request_id = str(uuid.uuid4())
+    rid_key = next((k for k in headers if k.lower() == "x-lr-request-id"), None)
+    if rid_key and str(headers.get(rid_key) or "").strip():
+        request_id = str(headers[rid_key]).strip()
+    elif auto_rid:
+        request_id = uuid.uuid4().hex
         headers["X-lr-request-id"] = request_id
-    elif str(manual_rid).strip():
-        request_id = str(manual_rid).strip()
+        rid_key = "X-lr-request-id"
 
-    def _remember(result: dict) -> None:
-        if not save_hist:
-            return
-        data = http_data()
-        rows = list(data.get("history") or [])
-        rows.append({
-            "id": uuid.uuid4().hex[:10],
-            "ts": int(time.time()),
-            "ok": bool(result.get("ok")),
-            "status": result.get("status") or 0,
-            "reason": result.get("reason") or "",
-            "method": method,
-            "url": url,
-            "duration_ms": result.get("elapsed_ms") or 0,
-            "request_id": result.get("request_id") or "",
-            "req_headers": headers,
-            "req_body": raw_body if isinstance(raw_body, str) else ("" if raw_body is None else str(raw_body)),
-            "resp_headers": result.get("headers") or {},
-            "resp_body": result.get("body") or "",
-            "body_bytes": result.get("body_bytes") or 0,
-            "encoding": result.get("encoding") or "",
-            "binary": bool(result.get("binary")),
-            "truncated": bool(result.get("truncated")),
-            "error": result.get("error") or "",
-        })
-        data["history"] = rows[-MAX_HISTORY:]
-        try:
-            save_http_data(data)
-        except Exception:
-            pass
-
-    def _audit(res: dict) -> None:
-        try:
-            desc = f"{method} {url}"
-            if res.get("ok"):
-                desc += f" -> {res.get('status')} ({res.get('elapsed_ms')}ms, {res.get('body_bytes')}B)"
-            else:
-                desc += f" -> 失败：{res.get('error', '')}"
-            audit.log("http", "HTTP 请求", desc)
-        except Exception:
-            pass
+    payload = None
+    if method not in ("GET", "HEAD") and raw_body not in (None, ""):
+        payload = raw_body.encode("utf-8") if isinstance(raw_body, str) else bytes(raw_body)
 
     try:
         import httpx
     except Exception as e:  # pragma: no cover
-        return fail(f"HTTP 组件不可用：{e}")
+        return _fail(f"HTTP 组件不可用：{e}", request_id)
 
     started = time.perf_counter()
     try:
@@ -254,52 +260,43 @@ def request(body: dict, *, record_history: bool | None = None) -> dict:
             raw = resp.content or b""
             body_bytes = len(raw)
             ct = resp.headers.get("content-type", "")
-            encoding = ""
-            binary = False
             truncated = body_bytes > MAX_RESP_BODY
             shown = raw[:MAX_RESP_BODY]
-            if _is_text_type(ct) or not ct:
+            binary = False
+            encoding = ""
+            if _is_text_type(ct):
+                cs = _charset_of(ct)
+                enc = cs or (resp.charset_encoding if getattr(resp, "charset_encoding", None) else None) or "utf-8"
                 try:
-                    resp.encoding  # httpx 自动推断
-                    enc = resp.encoding or "utf-8"
                     text = shown.decode(enc, errors="replace")
                     encoding = enc
-                except Exception:
-                    binary = True
+                except LookupError:
+                    text = shown.decode("utf-8", errors="replace")
+                    encoding = "utf-8"
             else:
                 binary = True
-            if binary:
                 text = _hexdump(shown)
-                encoding = "hex"
-            result = ok(
-                status=resp.status_code,
-                reason=resp.reason_phrase or "",
-                elapsed_ms=elapsed_ms,
-                url=str(resp.url),
-                headers=dict(resp.headers),
-                body=text,
-                body_bytes=body_bytes,
-                encoding=encoding,
-                binary=binary,
-                truncated=truncated,
-                request_id=request_id,
-            )
+            ce = resp.headers.get("content-encoding", "") or ""
+            # 响应头按原版（urllib）风格输出首字母大写，如 Content-Type / Content-Length
+            resp_headers = {
+                "-".join(w[:1].upper() + w[1:] for w in k.split("-")): v
+                for k, v in resp.headers.items()
+            }
+            res = {
+                "ok": True, "status": resp.status_code, "reason": resp.reason_phrase or "",
+                "headers": resp_headers, "body": text, "body_bytes": body_bytes,
+                "truncated": truncated, "binary": binary, "encoding": encoding if not binary else "hex",
+                "content_encoding": ce, "elapsed_ms": elapsed_ms, "url": str(resp.url),
+                "request_id": request_id, "value": text,
+            }
     except Exception as e:  # noqa: BLE001
         elapsed_ms = int((time.perf_counter() - started) * 1000)
-        msg = str(e) or e.__class__.__name__
-        result = {
-            "ok": False,
-            "error": f"请求失败：{msg}",
-            "elapsed_ms": elapsed_ms,
-            "url": url,
-            "method": method,
-            "request_id": request_id,
+        msg = _friendly_error(e)
+        res = {
+            "ok": False, "error": msg, "status": None, "elapsed_ms": elapsed_ms,
+            "request_id": request_id, "body": "", "body_bytes": 0, "reason": "", "headers": {},
+            "truncated": False, "binary": False, "encoding": "", "content_encoding": "",
+            "url": url, "value": "",
         }
-    _remember(result)
-    _audit(result)
-    return result
-
-
-def public_send(body: dict) -> dict:
-    """给 /api/http/send 用：无论成功失败都走 200。"""
-    return request(body)
+    _record_and_audit(res, headers)
+    return res

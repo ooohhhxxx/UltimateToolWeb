@@ -1,7 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller 打包配置：生成 onedir 版 UltimateToolWeb（含前端静态资源与后端依赖）。
 
-使用前先构建前端并把 frontend/dist 复制到 backend/static（scripts/build_release.bat 已自动完成）。
+使用前先把 frontend/v1.1.9-dist 复制到 backend/static（scripts/build_release.bat 已自动完成）；
+backend/app/data 下的内置知识库与 HTTP 模板会一并打包。
     .venv\\Scripts\\python.exe -m PyInstaller --noconfirm UltimateToolWeb.spec
 产物：dist/UltimateToolWeb/UltimateToolWeb.exe
 """
@@ -10,16 +11,20 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve()
 STATIC = ROOT / "backend" / "static"
+APP_DATA = ROOT / "backend" / "app" / "data"
 
 datas = []
 if STATIC.is_dir():
     datas.append((str(STATIC), "static"))
+if APP_DATA.is_dir():
+    datas.append((str(APP_DATA), "app/data"))
 
 hiddenimports = [
     "app", "app.contract", "app.paths", "app.store",
     "app.services", "app.services.audit", "app.services.ssh", "app.services.modbus",
     "app.services.s7", "app.services.serial_service", "app.services.kb",
     "app.services.http_client", "app.services.scenario", "app.services.update",
+    "app.data",
     "uvicorn.logging", "uvicorn.loops", "uvicorn.loops.auto",
     "uvicorn.protocols", "uvicorn.protocols.http", "uvicorn.protocols.http.auto",
     "uvicorn.protocols.websockets", "uvicorn.protocols.websockets.auto",

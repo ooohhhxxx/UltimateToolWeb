@@ -1,5 +1,13 @@
 # -*- coding: utf-8 -*-
-"""串口管理：打开/关闭、后台读线程、WebSocket 广播、发送与统计。"""
+"""串口管理：打开/关闭、后台读线程、WebSocket 广播、发送与统计。
+
+契约对齐 v1.1.9：
+- GET  /api/serial/ports   → {"ports": [{"device", "description", "label"}]}
+- POST /api/serial/connect → {"connected": true, "port", "baudrate", "bytesize", "parity", "stopbits", "encoding"}
+- GET  /api/serial/status  → {"connected": bool, "meta": {...}, "stats": {"tx", "rx"}}
+- POST /api/serial/send    → {"bytes": n, "hex": "..."}（写审计日志）
+- WS   /api/serial/stream  → 二进制帧为收到的原始字节；文本帧 {"type":"closed","message":...}
+"""
 from __future__ import annotations
 
 import codecs
@@ -7,7 +15,8 @@ import queue
 import threading
 import time
 
-from ..contract import fail, ok
+from ..contract import ApiError
+from . import audit
 
 PARITIES = ("N", "E", "O", "M", "S")
 BYTESIZES = (5, 6, 7, 8)
@@ -38,16 +47,15 @@ class SerialManager:
 
             items = []
             for p in list_ports.comports():
-                items.append(
-                    {
-                        "device": p.device,
-                        "description": getattr(p, "description", "") or "",
-                        "hwid": getattr(p, "hwid", "") or "",
-                    }
-                )
-            return ok(ports=items)
+                desc = getattr(p, "description", "") or ""
+                items.append({
+                    "device": p.device,
+                    "description": desc,
+                    "label": f"{p.device} · {desc}" if desc else p.device,
+                })
+            return {"ports": items}
         except Exception as e:  # noqa: BLE001
-            return fail(f"枚举串口失败：{e}")
+            raise ApiError(f"枚举串口失败：{e}") from None
 
     # ---------- 连接 ----------
     def _build(self, cfg: dict):
@@ -60,13 +68,19 @@ class SerialManager:
             raise ValueError("波特率必须是整数") from None
         if baudrate <= 0:
             raise ValueError("波特率必须大于 0")
-        bytesize = int(cfg.get("bytesize") or 8)
+        try:
+            bytesize = int(cfg.get("bytesize") or 8)
+        except (TypeError, ValueError):
+            raise ValueError("数据位必须是整数") from None
         if bytesize not in BYTESIZES:
             raise ValueError("数据位只能是 5/6/7/8")
         parity = str(cfg.get("parity") or "N").upper()
         if parity not in PARITIES:
             raise ValueError("校验位只能是 N/E/O/M/S")
-        stopbits = float(cfg.get("stopbits") or 1)
+        try:
+            stopbits = float(cfg.get("stopbits") or 1)
+        except (TypeError, ValueError):
+            raise ValueError("停止位必须是数字") from None
         if stopbits not in STOPBITS:
             raise ValueError("停止位只能是 1/1.5/2")
         encoding = str(cfg.get("encoding") or "utf-8")
@@ -75,12 +89,8 @@ class SerialManager:
         except LookupError:
             raise ValueError(f"不支持的编码：{encoding}") from None
         kwargs = dict(
-            port=port,
-            baudrate=baudrate,
-            bytesize=bytesize,
-            parity=parity,
-            stopbits=stopbits,
-            timeout=0.1,
+            port=port, baudrate=baudrate, bytesize=bytesize, parity=parity,
+            stopbits=stopbits, timeout=0.1,
         )
         if self._factory is not None:
             ser = self._factory(**kwargs)
@@ -89,12 +99,8 @@ class SerialManager:
 
             ser = serial.Serial(**kwargs)
         return ser, {
-            "port": port,
-            "baudrate": baudrate,
-            "bytesize": bytesize,
-            "parity": parity,
-            "stopbits": stopbits,
-            "encoding": encoding,
+            "port": port, "baudrate": baudrate, "bytesize": bytesize,
+            "parity": parity, "stopbits": stopbits, "encoding": encoding,
         }
 
     def _close_locked(self) -> None:
@@ -122,17 +128,19 @@ class SerialManager:
     def disconnect(self) -> dict:
         with self._lock:
             self._close_locked()
-        return ok(connected=False)
+        return {"ok": True}
 
     def connect(self, cfg: dict) -> dict:
         if not isinstance(cfg, dict):
-            return fail("参数格式不正确")
+            raise ApiError("参数格式不正确")
         with self._lock:
             self._close_locked()
             try:
                 ser, meta = self._build(cfg)
             except Exception as e:  # noqa: BLE001
-                return fail(f"串口打开失败：{e}")
+                msg = f"打开串口失败: {e}"
+                audit.log("serial", "connect", target=str(cfg.get("port") or ""), ok=False, error=msg)
+                raise ApiError(msg) from None
             self._ser = ser
             self._meta = meta
             self._connected = True
@@ -145,7 +153,7 @@ class SerialManager:
             t = threading.Thread(target=self._reader_loop, args=(ser, stop), name="serial-reader", daemon=True)
             self._reader = t
             t.start()
-            return ok(connected=True, **meta)
+            return {"connected": True, **meta}
 
     # ---------- 读线程 ----------
     def _broadcast(self, item) -> None:
@@ -188,26 +196,29 @@ class SerialManager:
                     self._rx_total += len(data)
                 self._broadcast(bytes(data))
             elif not n:
-                # 串口 timeout / 测试用的非阻塞对象：稍等，避免空转
                 time.sleep(0.01)
 
     def status(self) -> dict:
         with self._lock:
-            return ok(connected=self._connected, meta=dict(self._meta), stats={"tx": self._tx, "rx": self._rx})
+            return {"connected": self._connected, "meta": dict(self._meta), "stats": {"tx": self._tx, "rx": self._rx}}
 
     # ---------- 发送 / 编码 ----------
     def send(self, body: dict) -> dict:
         if not isinstance(body, dict):
-            return fail("参数格式不正确")
+            raise ApiError("参数格式不正确")
         text = body.get("text")
         if text is None:
             text = ""
         as_hex = bool(body.get("hex"))
         newline = bool(body.get("newline"))
+        port = str((self._meta or {}).get("port") or "")
+        target = str(text)[:120]
+        audit.block_if_readonly("serial", "send", "发送数据", target=target, host=port)
         with self._lock:
             ser = self._ser
             if ser is None or not self._connected:
-                return fail("串口未打开")
+                audit.log("serial", "send", target=target, ok=False, error="串口未打开", host=port)
+                raise ApiError("串口未打开")
             enc = self._encoding
         try:
             if as_hex:
@@ -222,34 +233,42 @@ class SerialManager:
                 if newline and not as_hex:
                     data += b"\r\n"
         except ValueError as e:
-            return fail(f"发送内容格式不正确：{e}")
+            msg = f"发送内容格式不正确：{e}"
+            audit.log("serial", "send", target=target, ok=False, error=msg, host=port)
+            raise ApiError(msg) from None
         except Exception as e:  # noqa: BLE001
-            return fail(f"编码失败：{e}")
+            msg = f"编码失败：{e}"
+            audit.log("serial", "send", target=target, ok=False, error=msg, host=port)
+            raise ApiError(msg) from None
         try:
             with self._lock:
                 if ser is not self._ser:
-                    return fail("串口未打开")
+                    raise RuntimeError("串口未打开")
                 ser.write(data)
                 try:
                     ser.flush()
                 except Exception:
                     pass
                 self._tx += len(data)
-            return ok(bytes=len(data), hex=data.hex(" ").upper())
+            audit.log("serial", "send", target=target, new_value=data.hex(" ").upper()[:400], ok=True, host=port)
+            return {"bytes": len(data), "hex": data.hex(" ").upper()}
         except Exception as e:  # noqa: BLE001
-            return fail(f"串口发送失败：{e}")
+            msg = str(e) or e.__class__.__name__
+            err = msg if msg == "串口未打开" else f"串口发送失败：{msg}"
+            audit.log("serial", "send", target=target, ok=False, error=err, host=port)
+            raise ApiError(err) from None
 
     def set_encoding(self, body: dict) -> dict:
         enc = str((body or {}).get("encoding") or "utf-8")
         try:
             codecs.lookup(enc)
         except LookupError:
-            return fail(f"不支持的编码：{enc}")
+            raise ApiError(f"不支持的编码：{enc}") from None
         with self._lock:
             self._encoding = enc
             if self._meta:
                 self._meta["encoding"] = enc
-        return ok(encoding=enc)
+        return {"ok": True, "encoding": enc}
 
     # ---------- 接收游标（供场景编排做「发一条、等回包」） ----------
     def rx_mark(self) -> int:
@@ -257,7 +276,6 @@ class SerialManager:
             return self._rx_total
 
     def rx_since(self, mark: int) -> bytes:
-        """返回 mark 之后新收到的字节；缓冲区滚动丢弃的部分自动按剩余部分返回。"""
         with self._lock:
             if not self._rx_buf:
                 return b""

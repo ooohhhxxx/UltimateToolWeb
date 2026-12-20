@@ -1,19 +1,17 @@
 @echo off
-rem 一键构建：前端 npm build -> 复制到 backend/static -> PyInstaller 打包
+rem 一键构建：使用原版 v1.1.9 前端静态产物 -> 复制到 backend\static -> PyInstaller 打包
 setlocal
 cd /d "%~dp0\.."
 
-echo [1/3] 构建前端...
-cd frontend
-if not exist node_modules (
-  call npm install --registry=https://registry.npmmirror.com || exit /b 1
+echo [1/3] 检查原版 v1.1.9 前端产物...
+if not exist frontend\v1.1.9-dist\index.html (
+  echo 缺少 frontend\v1.1.9-dist\index.html，无法构建
+  exit /b 1
 )
-call npm run build || exit /b 1
-cd ..
 
 echo [2/3] 复制静态资源到 backend\static...
 if exist backend\static rmdir /s /q backend\static
-xcopy /e /i /q frontend\dist backend\static >nul || exit /b 1
+xcopy /e /i /q frontend\v1.1.9-dist backend\static >nul || exit /b 1
 
 echo [3/3] PyInstaller 打包...
 set PY=python

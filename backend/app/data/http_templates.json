@@ -1,0 +1,86 @@
+[
+ {
+  "id": "rcs_task_submit",
+  "name": "RCS-2000 任务下发",
+  "vendor": "hikvision-rcs",
+  "method": "POST",
+  "basePath": "/rcs/rtas",
+  "path": "/api/robot/controller/task/submit",
+  "headers": {
+   "Content-Type": "application/json",
+   "Accept": "*/*",
+   "Accept-Encoding": "gzip, deflate",
+   "Connection": "keep-alive",
+   "User-Agent": "UltimateToolWeb/1.1.9",
+   "X-lr-version": "4.1"
+  },
+  "bodyText": "{\n  \"taskType\": \"WMS-PF-FMR-LMR-OUT\",\n  \"targetRoute\": [\n    {\n      \"type\": \"STORAGE\",\n      \"code\": \"RR8A01011\",\n      \"seq\": 0,\n      \"autoStart\": 1,\n      \"operation\": \"COLLECT\"\n    },\n    {\n      \"type\": \"STORAGE\",\n      \"code\": \"PP30001E01011\",\n      \"seq\": 1,\n      \"autoStart\": 1,\n      \"operation\": \"DELIVERY\"\n    },\n    {\n      \"type\": \"SITE\",\n      \"code\": \"0065000FF0032000\",\n      \"seq\": 2,\n      \"autoStart\": 1,\n      \"operation\": \"DELIVERY\"\n    }\n  ],\n  \"initPriority\": 10,\n  \"extra\": {\n    \"producer\": \"mes\",\n    \"values\": {\n      \"width\": 5,\n      \"high\": 10\n    },\n    \"async\": \"0\"\n  },\n  \"interrupt\": 0,\n  \"robotTaskCode\": \"1a17e361eb5248bfab051099\"\n}",
+  "insecureDefault": true,
+  "autoRequestId": true,
+  "needsVerify": false,
+  "note": "targetRoute 按现场仓库/站点代码改；robotTaskCode 需全局唯一（留空则由 RCS 生成）。若 RCS 校验 User-Agent，可改成手册里的 PostmanRuntime/7.40.0"
+ },
+ {
+  "id": "rcs_task_continue",
+  "name": "RCS-2000 继续任务",
+  "vendor": "hikvision-rcs",
+  "method": "POST",
+  "basePath": "/rcs/rtas",
+  "path": "/api/robot/controller/task/continue",
+  "headers": {
+   "Content-Type": "application/json",
+   "Accept": "*/*",
+   "Accept-Encoding": "gzip, deflate",
+   "Connection": "keep-alive",
+   "User-Agent": "UltimateToolWeb/1.1.9",
+   "X-lr-version": "4.1"
+  },
+  "bodyText": "{\n  \"robotTaskCode\": \"123345\"\n}",
+  "insecureDefault": true,
+  "autoRequestId": true,
+  "needsVerify": true,
+  "note": "普通继续只需 robotTaskCode；增强版走 /task/extend/continue，字段见手册"
+ },
+ {
+  "id": "rcs_task_cancel",
+  "name": "RCS-2000 取消任务",
+  "vendor": "hikvision-rcs",
+  "method": "POST",
+  "basePath": "/rcs/rtas",
+  "path": "/api/robot/controller/task/cancel",
+  "headers": {
+   "Content-Type": "application/json",
+   "Accept": "*/*",
+   "Accept-Encoding": "gzip, deflate",
+   "Connection": "keep-alive",
+   "User-Agent": "UltimateToolWeb/1.1.9",
+   "X-lr-version": "4.1"
+  },
+  "bodyText": "{\n  \"robotTaskCode\": \"0a17e361eb5248bfab0508e4709f0928\",\n  \"reason\": \"更紧急的任务\",\n  \"cancelType\": \"CANCEL\",\n  \"returnTaskType\": \"PF-TASK-CANCEL-RETURN\",\n  \"carrierCode\": \"\",\n  \"targetRoute\": {\n    \"type\": \"ZONE\",\n    \"code\": \"A1\",\n    \"seq\": 0,\n    \"autoStart\": 1,\n    \"operation\": \"COLLECT\"\n  }\n}",
+  "insecureDefault": true,
+  "autoRequestId": true,
+  "needsVerify": false,
+  "note": "cancelType 软取消填 CANCEL（需带 targetRoute 回库库区），硬取消填 DROP"
+ },
+ {
+  "id": "rcs_site_bind",
+  "name": "RCS-2000 存储/搬运对象绑定",
+  "vendor": "hikvision-rcs",
+  "method": "POST",
+  "basePath": "/rcs/rtas",
+  "path": "/api/robot/controller/site/bind",
+  "headers": {
+   "Content-Type": "application/json",
+   "Accept": "*/*",
+   "Accept-Encoding": "gzip, deflate",
+   "Connection": "keep-alive",
+   "User-Agent": "UltimateToolWeb/1.1.9",
+   "X-lr-version": "4.1"
+  },
+  "bodyText": "{\n  \"slotCategory\": \"SITE\",\n  \"slotCode\": \"0060000AA0048651\",\n  \"carrierCategory\": \"POD\",\n  \"carrierType\": \"P1\",\n  \"carrierCode\": \"100001\",\n  \"carrierDir\": \"0\",\n  \"temporary\": \"\",\n  \"invoke\": \"BIND\"\n}",
+  "insecureDefault": true,
+  "autoRequestId": true,
+  "needsVerify": false,
+  "note": "invoke 填 BIND 绑定、UNBIND 解绑；slotCode/carrierCode 按现场编号改"
+ }
+]

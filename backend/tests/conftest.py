@@ -2,21 +2,12 @@
 import os
 import pathlib
 import sys
-import tempfile
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-BACKEND = ROOT / "backend"
+BACKEND = pathlib.Path(__file__).resolve().parent.parent
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _data_dir(tmp_path_factory):
-    d = tmp_path_factory.mktemp("utw-data")
-    os.environ["UTW_DATA_DIR"] = str(d)
-    yield d
 
 
 @pytest.fixture()

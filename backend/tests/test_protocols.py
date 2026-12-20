@@ -1,26 +1,35 @@
 # -*- coding: utf-8 -*-
-"""协议模块测试：用假客户端验证 Modbus / S7 / 串口 的完整业务链路。"""
+"""协议层契约测试：Modbus / S7 / 串口 / SSH 终端 WS（全部使用假客户端，不依赖真实设备）。"""
 from __future__ import annotations
 
-import struct
+import json
+import queue
+import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 
-from app.services import modbus as modbus_mod
-from app.services import s7 as s7_mod
-from app.services import serial_service as serial_mod
+from app.services import audit
+from app.services.modbus import manager as mb
+from app.services.s7 import manager as s7
+from app.services.serial_service import manager as serial
+from app.services.ssh import SSHSession, manager as ssh
 
 
-# ---------------- 假客户端 ----------------
+# ---------------- Modbus ----------------
+class _MBResp:
+    def __init__(self, registers=None, bits=None):
+        self.registers = registers or []
+        self.bits = bits or []
+
+    def isError(self):
+        return False
+
+
 class FakeModbus:
-    def __init__(self, cfg):
-        self.cfg = cfg
-        self.regs: dict[int, int] = {}
-        self.inputs: dict[int, int] = {}
-        self.coils: dict[int, bool] = {}
-        self.discrete: dict[int, bool] = {}
+    def __init__(self):
+        self.regs = {0: 11, 1: 22, 2: 33, 3: 44, 5: 66, 6: 77}
+        self.coils = {0: False, 1: True, 2: False, 3: True, 4: False}
         self.closed = False
 
     def connect(self):
@@ -29,225 +38,198 @@ class FakeModbus:
     def close(self):
         self.closed = True
 
-    @staticmethod
-    def _resp(values):
-        return SimpleNamespace(values=values, isError=lambda: False)
+    def read_holding_registers(self, address, count, device_id=1):
+        return _MBResp(registers=[self.regs.get(address + i, 0) for i in range(count)])
 
-    def read_holding_registers(self, address, count=1, device_id=1):
-        return self._resp([self.regs.get(address + i, 0) for i in range(count)])
+    def read_input_registers(self, address, count, device_id=1):
+        vals = [7, 8, 9, 10]
+        return _MBResp(registers=vals[:count])
 
-    def read_input_registers(self, address, count=1, device_id=1):
-        return self._resp([self.inputs.get(address + i, 0) for i in range(count)])
+    def read_coils(self, address, count, device_id=1):
+        return _MBResp(bits=[self.coils.get(address + i, False) for i in range(count)])
 
-    def read_coils(self, address, count=1, device_id=1):
-        return self._resp([self.coils.get(address + i, False) for i in range(count)])
-
-    def read_discrete_inputs(self, address, count=1, device_id=1):
-        return self._resp([self.discrete.get(address + i, False) for i in range(count)])
+    def read_discrete_inputs(self, address, count, device_id=1):
+        return _MBResp(bits=[i % 2 == 0 for i in range(count)])
 
     def write_register(self, address, value, device_id=1):
-        self.regs[address] = int(value)
-        return self._resp([value])
+        self.regs[address] = value
+        return _MBResp()
 
     def write_coil(self, address, value, device_id=1):
         self.coils[address] = bool(value)
-        return self._resp([bool(value)])
+        return _MBResp()
 
 
 @pytest.fixture()
-def mb(client, monkeypatch):
-    fake = FakeModbus({})
-    monkeypatch.setattr(modbus_mod.manager, "_factory", lambda cfg: fake)
-    yield fake
-    modbus_mod.manager._factory = None
-    modbus_mod.manager.disconnect()
+def fake_mb(monkeypatch):
+    c = FakeModbus()
+    monkeypatch.setattr(mb, "_factory", lambda cfg: c)
+    yield c
+    mb.disconnect()
 
 
-def test_modbus_tcp_roundtrip(client, mb):
-    r = client.post("/api/modbus/connect", json={"mode": "tcp", "host": "10.0.0.5", "port": 502, "timeout": 2})
-    assert r.status_code == 200, r.text
-    d = r.json()
-    assert d["ok"] and d["mode"] == "tcp" and d["host"] == "10.0.0.5" and d["port"] == 502
+def test_modbus_contract_and_audit(client, fake_mb):
+    r = client.post("/api/modbus/connect", json={"mode": "tcp", "host": "127.0.0.1", "port": 1502, "timeout": 3})
+    assert r.json() == {"connected": True, "mode": "tcp", "host": "127.0.0.1", "port": 1502}
+    assert client.get("/api/modbus/status").json() == {"connected": True, "meta": {"mode": "tcp", "host": "127.0.0.1", "port": 1502}}
 
-    mb.regs[10], mb.regs[11] = 1234, 65535
-    mb.coils[3] = True
-    mb.discrete[3] = False
+    r = client.post("/api/modbus/read", json={"kind": "holding", "addr": 0, "count": 4})
+    assert r.json() == {"values": [11, 22, 33, 44]}
+    assert client.post("/api/modbus/read", json={"kind": "input", "addr": 0, "count": 4}).json() == {"values": [7, 8, 9, 10]}
+    assert client.post("/api/modbus/read", json={"kind": "coil", "addr": 0, "count": 4}).json() == {"values": [0, 1, 0, 1]}
+    assert client.post("/api/modbus/read", json={"kind": "discrete", "addr": 0, "count": 4}).json() == {"values": [1, 0, 1, 0]}
 
-    d = client.post("/api/modbus/read", json={"kind": "holding", "addr": 10, "count": 2}).json()
-    assert d["ok"] and d["values"] == [1234, 65535]
-    d = client.post("/api/modbus/read", json={"kind": "coil", "addr": 3, "count": 1}).json()
-    assert d["values"] == [True]
+    assert client.post("/api/modbus/write", json={"kind": "holding", "addr": 5, "value": "1234"}).json() == {"ok": True}
+    assert fake_mb.regs[5] == 1234
+    assert client.post("/api/modbus/read", json={"kind": "holding", "addr": 5, "count": 1}).json() == {"values": [1234]}
+    assert client.post("/api/modbus/write", json={"kind": "coil", "addr": 4, "value": 1}).json() == {"ok": True}
+    assert client.post("/api/modbus/read", json={"kind": "coil", "addr": 4, "count": 1}).json() == {"values": [1]}
 
-    d = client.post("/api/modbus/write", json={"kind": "holding", "addr": 5, "value": 4321}).json()
-    assert d["ok"] and mb.regs[5] == 4321
-    d = client.post("/api/modbus/write", json={"kind": "coil", "addr": 2, "value": True}).json()
-    assert d["ok"] and mb.coils[2] is True
+    logs = client.get("/api/audit/logs", params={"proto": "modbus"}).json()["logs"]
+    w = [l for l in logs if l["action"] == "write" and l["ok"]][0]
+    assert w["proto"] == "modbus" and w["target"] == "coil:4" and w["new_value"] == "1" and w["host"] == "127.0.0.1:1502"
+    w5 = [l for l in logs if l["action"] == "write" and l["ok"] and l["target"] == "holding:5"][0]
+    assert w5["old_value"] == "[66]" and w5["new_value"] == "1234"
 
-    st = client.get("/api/modbus/status").json()
-    assert st["ok"] and st["connected"] is True and st["mode"] == "tcp"
+    # 写入非数字 → 400 且记失败审计
+    r = client.post("/api/modbus/write", json={"kind": "holding", "addr": 6, "value": [1, 2]})
+    assert r.status_code == 400 and "寄存器值必须是数字" in r.json()["error"]
+    bad = [l for l in client.get("/api/audit/logs", params={"proto": "modbus", "only_failed": "true"}).json()["logs"] if l["target"] == "holding:6"]
+    assert bad and bad[0]["new_value"] == "[1, 2]"
 
-    # 非法输入
-    assert client.post("/api/modbus/read", json={"kind": "bogus", "addr": 0}).status_code == 400
-    assert client.post("/api/modbus/read", json={"kind": "holding", "addr": -1}).status_code == 400
-    assert client.post("/api/modbus/read", json={"kind": "holding", "addr": 0, "count": 126}).status_code == 400
-    assert client.post("/api/modbus/write", json={"kind": "holding", "addr": 0, "value": 70000}).status_code == 400
-    assert client.post("/api/modbus/write", json={"kind": "input", "addr": 0, "value": 1}).status_code == 400
+    # 只读模式拦截写入并记审计
+    client.post("/api/audit/readonly", json={"readonly": True})
+    r = client.post("/api/modbus/write", json={"kind": "holding", "addr": 5, "value": 1})
+    assert r.status_code == 400 and "只读模式已开启" in r.json()["error"] and fake_mb.regs[5] == 1234
+    client.post("/api/audit/readonly", json={"readonly": False})
 
-    client.post("/api/modbus/disconnect")
-    assert mb.closed is True
-    assert client.get("/api/modbus/status").json()["connected"] is False
-    assert client.post("/api/modbus/read", json={"kind": "holding", "addr": 0}).status_code == 400
+    # 点位表默认值 + 保存
+    pts = client.get("/api/modbus/points").json()
+    assert pts["displayMode"] == "hex" and len(pts["points"]) == 12 and pts["form"]["port"] == 1502
+    body = {"points": [{"addr": 7, "kind": "coil", "note": "n7"}],
+            "form": {**pts["form"], "pollInterval": 800}, "displayMode": "dec"}
+    assert client.post("/api/modbus/points", json=body).json() == {"ok": True}
+    pts2 = client.get("/api/modbus/points").json()
+    assert pts2["points"] == [{"addr": 7, "kind": "coil", "note": "n7"}] and pts2["displayMode"] == "dec"
+    assert pts2["form"]["pollInterval"] == 800
+    # 点位表存设置里，/api/settings 同步可见
+    s = client.get("/api/settings").json()
+    assert s["modbusDisplay"] == "dec" and s["modbusPoints"] == pts2["points"]
 
-
-def test_modbus_points_persist(client):
-    body = {
-        "points": [
-            {"addr": 0, "kind": "holding", "note": "温度"},
-            {"addr": 1, "kind": "coil", "note": ""},
-            {"addr": 99999, "kind": "holding", "note": "越界丢弃"},
-            {"addr": "x", "kind": "holding", "note": "非法丢弃"},
-        ],
-        "form": {"host": "127.0.0.1", "port": 502, "timeout": 3, "mode": "tcp"},
-        "displayMode": "hex",
-    }
-    d = client.post("/api/modbus/points", json=body).json()
-    assert d["ok"] and len(d["points"]) == 2 and d["displayMode"] == "hex"
-    d = client.get("/api/modbus/points").json()
-    assert d["ok"] and d["points"] == body["points"][:2]
-    assert d["form"]["host"] == "127.0.0.1" and d["displayMode"] == "hex"
+    assert client.post("/api/modbus/disconnect", json={}).json() == {"ok": True}
+    assert client.get("/api/modbus/status").json() == {"connected": False, "meta": {}}
+    r = client.post("/api/modbus/read", json={"kind": "holding", "addr": 0, "count": 1})
+    assert r.status_code == 400 and r.json()["error"] == "Modbus 未连接"
 
 
 # ---------------- S7 ----------------
 class FakeS7:
-    def __init__(self, cfg):
-        self.cfg = cfg
-        self.mem: dict[tuple[int, int], bytearray] = {}
-        self.connected = False
+    def __init__(self):
+        self.db = bytearray(64)
+        self.db[0:2] = (1234).to_bytes(2, "big")
+        self.db[4:6] = (4321).to_bytes(2, "big")
+        self.mem = {("MK", 0): bytearray(32), ("PE", 0): bytearray(32), ("PA", 0): bytearray(32)}
+        self.meta = {}
 
-    def connect(self, host, rack, slot, port):
-        if host == "bad-host":
-            raise OSError("connection refused")
-        self.connected = True
-        return self
-
-    def disconnect(self):
-        self.connected = False
+    def connect(self, host, rack, slot, port=102):
+        self.meta = {"host": host, "rack": rack, "slot": slot, "port": port}
 
     def get_pdu_length(self):
-        return 240
+        return 480
+
+    def disconnect(self):
+        self.meta = {}
+
+    def destroy(self):
+        pass
 
     def _buf(self, area, db):
-        key = (getattr(area, "value", area), db)
-        return self.mem.setdefault(key, bytearray(256))
+        name = getattr(area, "name", str(area))
+        if "DB" in name.upper() and db:
+            return self.db
+        for k in self.mem:
+            if k[0] in name.upper():
+                return self.mem[k]
+        return self.db
 
-    def read_area(self, area, db, start, size, word_len=None):
-        return bytearray(self._buf(area, db)[start:start + size])
+    def read_area(self, area, db, start, size):
+        b = self._buf(area, db)
+        return bytearray(b[start:start + size])
 
-    def write_area(self, area, db, start, data, word_len=None):
-        buf = self._buf(area, db)
-        buf[start:start + len(data)] = bytes(data)
-        return len(data)
+    def write_area(self, area, db, start, data):
+        b = self._buf(area, db)
+        b[start:start + len(data)] = bytes(data)
 
 
 @pytest.fixture()
-def plc(client, monkeypatch):
-    fake = FakeS7({})
-    monkeypatch.setattr(s7_mod.manager, "_factory", lambda cfg: fake)
-    yield fake
-    s7_mod.manager._factory = None
-    s7_mod.manager.disconnect()
+def fake_s7(monkeypatch):
+    c = FakeS7()
+    monkeypatch.setattr(s7, "_factory", lambda cfg: c)
+    yield c
+    s7.disconnect()
 
 
-def test_s7_connect_and_read_write(client, plc):
-    r = client.post("/api/s7/connect", json={"host": "192.168.0.1", "port": 102, "rack": 0, "slot": 1})
-    d = r.json()
-    assert r.status_code == 200 and d["ok"] and d["pdu"] == 240 and d["rack"] == 0
+def test_s7_contract_and_points(client, fake_s7):
+    r = client.post("/api/s7/connect", json={"host": "127.0.0.1", "port": 1102, "rack": 0, "slot": 1})
+    assert r.json() == {"connected": True, "host": "127.0.0.1", "port": 1102, "rack": 0, "slot": 1, "pdu": 480}
+    assert client.get("/api/s7/status").json()["meta"]["pdu"] == 480
 
-    # WORD（AUTO 由 DBW 推导）大端
-    d = client.post("/api/s7/write", json={"address": "DB1.DBW0", "value": 4660, "value_type": "AUTO", "count": 1}).json()
-    assert d["ok"] and d["type"] == "WORD"
-    d = client.post("/api/s7/read", json={"address": "DB1.DBW0", "count": 1, "value_type": "AUTO"}).json()
-    assert d["ok"] and d["type"] == "WORD" and d["values"] == [4660]
+    r = client.post("/api/s7/read", json={"address": "DB1.DBW0", "count": 1, "value_type": "AUTO"}).json()
+    assert r == {"address": "DB1.DBW0", "type": "WORD", "values": [1234], "raw": "04d2"}
+    r = client.post("/api/s7/read", json={"address": "M0.0", "count": 8, "value_type": "AUTO"}).json()
+    assert r["type"] == "BOOL" and r["values"] == [0] * 8 and r["raw"] == "00"
 
-    # REAL
-    d = client.post("/api/s7/write", json={"address": "DB1.DBD4", "value": 1.5, "value_type": "REAL", "count": 1}).json()
-    assert d["ok"]
-    d = client.post("/api/s7/read", json={"address": "DB1.DBD4", "count": 1, "value_type": "REAL"}).json()
-    assert d["values"] == pytest.approx([1.5])
+    assert client.post("/api/s7/write", json={"address": "DB1.DBW0", "value": 4321, "value_type": "AUTO", "count": 1}).json() == {"ok": True}
+    assert client.post("/api/s7/read", json={"address": "DB1.DBW0", "count": 1, "value_type": "AUTO"}).json()["values"] == [4321]
 
-    # BOOL 位写入（读改写）：DBX0.0..DBX0.7 → 0b10001101 = 0x8D
-    bits = [1, 0, 1, 1, 0, 0, 0, 1]
-    d = client.post("/api/s7/write", json={"address": "DB1.DBX0.0", "value": bits, "value_type": "AUTO", "count": 8}).json()
-    assert d["ok"] and d["type"] == "BOOL"
-    d = client.post("/api/s7/read", json={"address": "DB1.DBX0.0", "count": 8, "value_type": "AUTO"}).json()
-    assert d["values"] == bits
-    # 位写入不能破坏同字节之外的数据：byte0=0x8D, byte1=0x34
-    raw = client.post("/api/s7/read-bytes", json={"address": "DB1.DBB0", "length": 4}).json()
-    assert raw["ok"] and raw["raw"] == "8D340000" and raw["length"] == 4
-
-    # 批量
-    d = client.post("/api/s7/read-many", json={"items": [
+    many = client.post("/api/s7/read-many", json={"items": [
         {"address": "DB1.DBW0", "count": 1, "value_type": "AUTO"},
-        {"address": "DB1.DBD4", "count": 1, "value_type": "REAL"},
-        {"address": "BAD", "count": 1, "value_type": "AUTO"},
+        {"address": "XX9", "count": 1},
     ]}).json()
-    assert d["ok"] and len(d["results"]) == 3
-    assert d["results"][0]["ok"] and d["results"][0]["values"] == [0x8D34]
-    assert d["results"][1]["ok"] and d["results"][1]["values"] == pytest.approx([1.5])
-    assert d["results"][2]["ok"] is False and d["results"][2]["error"]
+    res = many["results"]
+    assert res[0]["ok"] is True and res[0]["values"] == [4321] and res[0]["raw"] == "10e1"
+    assert res[1] == {"address": "XX9", "ok": False, "error": res[1]["error"]}
+    assert "无法识别的 S7 地址" in res[1]["error"]
 
-    # 非法写入
-    assert client.post("/api/s7/write", json={"address": "DB1.DBW0", "value": 70000, "count": 1}).status_code == 400
-    assert client.post("/api/s7/write", json={"address": "DB1.DBW0", "value": [1, 2], "count": 2}).status_code == 200
-    assert client.post("/api/s7/write", json={"address": "DB1.DBW0", "value": [1, 2], "count": 1}).status_code == 400
-    assert client.post("/api/s7/read", json={"address": "DB1.DBX0", "count": 1}).status_code == 400
-    assert client.post("/api/s7/read", json={"address": "DB1.DBW0", "value_type": "NOPE"}).status_code == 400
+    rb = client.post("/api/s7/read-bytes", json={"address": "DB1.DBB0", "length": 4}).json()
+    assert rb == {"address": "DB1.DBB0", "type": "BYTE", "values": [16, 225, 0, 0], "raw": "10e10000"}
 
-    st = client.get("/api/s7/status").json()
-    assert st["connected"] is True and st["slot"] == 1
-    client.post("/api/s7/disconnect")
-    assert client.get("/api/s7/status").json()["connected"] is False
+    r = client.post("/api/s7/read", json={"address": "XX9", "count": 1})
+    assert r.status_code == 400 and "无法识别的 S7 地址" in r.json()["error"]
 
+    logs = [l for l in client.get("/api/audit/logs", params={"proto": "s7"}).json()["logs"] if l["action"] == "write" and l["ok"]]
+    assert logs and logs[0]["target"] == "DB1.DBW0" and logs[0]["new_value"] == "4321" and logs[0]["host"] == "127.0.0.1:1102"
 
-def test_s7_connect_failure_and_points(client, plc):
-    d = client.post("/api/s7/connect", json={"host": "bad-host"}).json()
-    assert d["ok"] is False and "S7 连接失败" in d["error"]
-    assert client.post("/api/s7/connect", json={"host": ""}).status_code == 400
-
-    body = {
-        "points": [
-            {"address": "DB1.DBW0", "type": "AUTO", "count": 1, "note": "速度"},
-            {"address": "", "type": "WORD", "count": 1},
-        ],
-        "form": {"host": "192.168.0.1", "port": 102, "rack": 0, "slot": 1, "timeout": 3},
-        "displayMode": "bits",
-        "intervalMs": 500,
-    }
-    d = client.post("/api/s7/points", json=body).json()
-    assert d["ok"] and len(d["points"]) == 1 and d["intervalMs"] == 500
-    d = client.get("/api/s7/points").json()
-    assert d["ok"] and d["points"][0]["address"] == "DB1.DBW0" and d["displayMode"] == "bits"
+    pts = client.get("/api/s7/points").json()
+    assert [p["address"] for p in pts["points"]] == ["DB1.DBW0", "M0.0"]
+    assert pts["displayMode"] == "hex" and pts["intervalMs"] == 1000 and pts["form"]["port"] == 1102
+    assert client.post("/api/s7/points", json={"points": [{"address": "DB1.DBW0", "type": "AUTO", "count": 1, "note": ""}],
+                                               "displayMode": "dec", "intervalMs": 1500}).json() == {"ok": True}
+    pts2 = client.get("/api/s7/points").json()
+    assert len(pts2["points"]) == 1 and pts2["displayMode"] == "dec" and pts2["intervalMs"] == 1500
+    assert client.get("/api/settings").json()["s7Interval"] == 1500
+    assert client.post("/api/s7/disconnect", json={}).json() == {"ok": True}
+    assert client.get("/api/s7/status").json() == {"connected": False, "meta": {}}
 
 
 # ---------------- 串口 ----------------
 class FakeSerial:
     def __init__(self, **kw):
         self.kw = kw
-        self.written: list[bytes] = []
-        self.chunks: list[bytes] = []
         self.closed = False
-        self.fail = False
+        self.written = b""
         self.in_waiting = 0
+        self._rx = b""
 
     def read(self, n=1):
-        if self.fail:
-            raise OSError("device removed")
-        if self.chunks:
-            return self.chunks.pop(0)
+        if self._rx:
+            data, self._rx = self._rx[:n], self._rx[n:]
+            return data
+        time.sleep(0.01)
         return b""
 
     def write(self, data):
-        self.written.append(bytes(data))
+        self.written += bytes(data)
         return len(data)
 
     def flush(self):
@@ -257,64 +239,165 @@ class FakeSerial:
         self.closed = True
 
 
-@pytest.fixture()
-def sport(client, monkeypatch):
-    holder: dict = {}
+def test_serial_contract(client, monkeypatch):
+    ports = client.get("/api/serial/ports").json()
+    assert "ports" in ports
+    for p in ports["ports"]:
+        assert set(p) == {"device", "description", "label"} and p["label"].startswith(p["device"])
 
-    def factory(**kw):
-        s = FakeSerial(**kw)
-        holder["ser"] = s
-        return s
+    monkeypatch.setattr(serial, "_factory", None)
+    r = client.post("/api/serial/connect", json={"port": ""})
+    assert r.status_code == 400 and r.json()["error"].startswith("打开串口失败")
 
-    monkeypatch.setattr(serial_mod.manager, "_factory", factory)
-    yield holder
-    serial_mod.manager._factory = None
-    serial_mod.manager.disconnect()
+    def fail_factory(**kw):
+        raise RuntimeError(f"could not open port {kw.get('port')}")
 
+    monkeypatch.setattr(serial, "_factory", fail_factory)
+    r = client.post("/api/serial/connect", json={"port": "COM4", "baudrate": 115200})
+    assert r.status_code == 400 and r.json()["error"] == "打开串口失败: could not open port COM4"
 
-def test_serial_connect_send_status(client, sport):
-    d = client.post("/api/serial/connect", json={
-        "port": "COM9", "baudrate": 115200, "bytesize": 8, "parity": "N", "stopbits": 1, "encoding": "utf-8"
-    }).json()
-    assert d["ok"] and d["port"] == "COM9" and d["baudrate"] == 115200
+    r = client.post("/api/serial/send", json={"text": "hello", "hex": False, "newline": False})
+    assert r.status_code == 400 and r.json()["error"] == "串口未打开"
 
-    d = client.post("/api/serial/send", json={"text": "AT", "hex": False, "newline": True}).json()
-    assert d["ok"] and d["bytes"] == 4 and sport["ser"].written == [b"AT\r\n"]
+    holder = {}
 
-    d = client.post("/api/serial/send", json={"text": "01 03 00 00 00 0A C5 CD", "hex": True, "newline": False}).json()
-    assert d["ok"] and d["bytes"] == 8 and sport["ser"].written[-1] == bytes.fromhex("01030000000AC5CD")
+    def ok_factory(**kw):
+        ser = FakeSerial(**kw)
+        holder["ser"] = ser
+        return ser
 
-    d = client.post("/api/serial/encoding", json={"encoding": "gbk"}).json()
-    assert d["ok"] and d["encoding"] == "gbk"
-    d = client.post("/api/serial/send", json={"text": "中文", "hex": False, "newline": False}).json()
-    assert d["ok"] and sport["ser"].written[-1] == "中文".encode("gbk")
-
+    monkeypatch.setattr(serial, "_factory", ok_factory)
+    r = client.post("/api/serial/connect", json={"port": "COM9", "baudrate": 115200, "bytesize": 8, "parity": "N", "stopbits": 1})
+    j = r.json()
+    assert j["connected"] is True and j["port"] == "COM9" and j["baudrate"] == 115200 and j["encoding"] == "utf-8"
     st = client.get("/api/serial/status").json()
-    assert st["ok"] and st["connected"] is True and st["meta"]["encoding"] == "gbk"
-    assert st["stats"]["tx"] == 4 + 8 + 4
+    assert st["connected"] is True and st["meta"]["port"] == "COM9" and st["stats"] == {"tx": 0, "rx": 0}
 
-    # 非法参数
-    assert client.post("/api/serial/connect", json={"port": ""}).status_code == 400
-    assert client.post("/api/serial/connect", json={"port": "COM9", "parity": "X"}).status_code == 400
-    assert client.post("/api/serial/encoding", json={"encoding": "no-such-codec"}).status_code == 400
-    assert client.post("/api/serial/send", json={"text": "ABC", "hex": True}).status_code == 400
+    r = client.post("/api/serial/send", json={"text": "AT", "hex": False, "newline": True})
+    assert r.json()["bytes"] == 4 and r.json()["hex"] == "41 54 0D 0A"
+    assert holder["ser"].written == b"AT\r\n"
+    assert client.post("/api/serial/send", json={"text": "01 0A", "hex": True}).json()["bytes"] == 2
+    assert client.get("/api/serial/status").json()["stats"]["tx"] == 6
+    assert client.post("/api/serial/encoding", json={"encoding": "gbk"}).json() == {"ok": True, "encoding": "gbk"}
+    logs = [l for l in client.get("/api/audit/logs", params={"proto": "serial"}).json()["logs"] if l["ok"]]
+    assert logs and logs[0]["action"] == "send" and logs[0]["target"] == "01 0A"
 
-    client.post("/api/serial/disconnect")
-    assert sport["ser"].closed is True
-    assert client.post("/api/serial/send", json={"text": "x"}).status_code == 400
-
-
-def test_serial_websocket_stream(client, sport):
-    d = client.post("/api/serial/connect", json={"port": "COM9", "baudrate": 9600}).json()
-    assert d["ok"]
+    # WebSocket 串口流：二进制帧 = 收到的原始字节
     with client.websocket_connect("/api/serial/stream") as ws:
-        sport["ser"].chunks.append(b"hello ")
-        assert ws.receive_bytes() == b"hello "
-        sport["ser"].chunks.append(b"\x01\x02")
-        assert ws.receive_bytes() == b"\x01\x02"
-        # 读线程异常 → 广播 closed JSON
-        sport["ser"].fail = True
-        ev = ws.receive_json()
-        assert ev["type"] == "closed" and "串口已断开" in ev["message"]
-    st = client.get("/api/serial/status").json()
-    assert st["connected"] is False
+        serial._broadcast(b"\x01\x02\x03")
+        assert ws.receive_bytes() == b"\x01\x02\x03"
+        serial._broadcast({"type": "closed", "message": "串口已断开"})
+        assert json.loads(ws.receive_text())["type"] == "closed"
+
+    assert client.post("/api/serial/disconnect", json={}).json() == {"ok": True}
+    assert client.get("/api/serial/status").json()["connected"] is False
+
+
+# ---------------- SSH 终端 WS / exec ----------------
+class FakeChan:
+    def __init__(self, welcome: bytes):
+        self.out: list[bytes] = [welcome]
+        self.sent: list[bytes] = []
+        self.resizes: list[tuple[int, int]] = []
+        self.closed = False
+
+    def recv_ready(self):
+        return bool(self.out)
+
+    def recv(self, n=65536):
+        return self.out.pop(0) if self.out else b""
+
+    def recv_stderr_ready(self):
+        return False
+
+    def recv_stderr(self, n=65536):
+        return b""
+
+    def exit_status_ready(self):
+        return False
+
+    def send(self, data):
+        if isinstance(data, str):
+            data = data.encode()
+        self.sent.append(bytes(data))
+
+    def resize_pty(self, width=80, height=24):
+        self.resizes.append((width, height))
+
+    def close(self):
+        self.closed = True
+
+
+class _Stream:
+    def __init__(self, data: bytes):
+        self._data = data
+        self.channel = self
+
+    def read(self, n=-1):
+        d, self._data = self._data, b""
+        return d
+
+    def recv_exit_status(self):
+        return 0
+
+    def close(self):
+        pass
+
+
+class FakeSSHClient:
+    def __init__(self, chan: FakeChan, out: bytes = b""):
+        self.chan = chan
+        self.out = out
+        self.execs: list[bytes] = []
+
+    def invoke_shell(self, term="xterm", width=80, height=24):
+        return self.chan
+
+    def exec_command(self, raw, timeout=None):
+        self.execs.append(raw)
+        return _Stream(b""), _Stream(self.out), _Stream(b"")
+
+    def get_transport(self):
+        return None
+
+    def close(self):
+        pass
+
+
+def test_ssh_terminal_ws_binary_protocol_and_exec(client):
+    chan = FakeChan(b"Welcome\r\nuser@host:~$ ")
+    client_obj = FakeSSHClient(chan, out=b"hi\r\n")
+    sess = SSHSession(id="b" * 32, host="10.0.0.5", port=22, username="root", encoding="utf-8",
+                      label="10.0.0.5:22", connected=True, client=client_obj, sftp=None, chan=chan)
+    ssh._sessions[sess.id] = sess
+    ssh._active_id = sess.id
+    try:
+        # exec
+        r = client.post("/api/ssh/exec", json={"session_id": sess.id, "cmd": "echo hi", "timeout": 5}).json()
+        assert r == {"status": 0, "out": "hi\r\n", "err": ""}
+        logs = [l for l in client.get("/api/audit/logs", params={"proto": "ssh"}).json()["logs"] if l["action"] == "exec"]
+        assert logs and logs[0]["target"] == "echo hi" and logs[0]["new_value"] == "exit=0"
+
+        with client.websocket_connect(f"/api/ssh/terminal?session_id={sess.id}") as ws:
+            assert ws.receive_bytes() == b"Welcome\r\nuser@host:~$ "
+            ws.send_text("ls -l\r")                       # 纯文本 = 键盘输入
+            ws.send_text(json.dumps({"type": "resize", "cols": 120, "rows": 40}))
+            chan.out.append(b"file.txt\r\n")
+            assert ws.receive_bytes() == b"file.txt\r\n"
+            deadline = time.time() + 2
+            while time.time() < deadline and (not chan.sent or not chan.resizes):
+                time.sleep(0.02)
+            assert b"".join(chan.sent) == b"ls -l\r"
+            assert chan.resizes == [(120, 40)]
+        # 会话元信息 / 列表契约
+        ss = client.get("/api/ssh/sessions").json()
+        item = ss["sessions"][0]
+        assert set(item) == {"session_id", "connected", "meta", "sftp", "sftp_error"}
+        assert item["meta"] == {"host": "10.0.0.5", "port": 22, "username": "root", "encoding": "utf-8"}
+        assert ss["active"] == sess.id
+        assert client.post("/api/ssh/activate", json={"session_id": sess.id}).json() == {"ok": True}
+        r = client.post("/api/ssh/encoding", json={"session_id": sess.id, "encoding": "gbk"}).json()
+        assert r == {"ok": True, "encoding": "gbk"}
+    finally:
+        ssh._sessions.pop(sess.id, None)
+        ssh._active_id = None

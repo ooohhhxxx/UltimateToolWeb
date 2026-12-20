@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """在线更新：检查 version.json → 下载安装包（多镜像 + SHA256 校验）→ 启动安装程序。
 
-状态机：idle → checking → uptodate / available → downloading → ready → installing / error
+契约对齐 v1.1.9：
+状态对象 {"state", "local_version", "latest_version", "progress", "message", "notes",
+          "size", "sha256", "file", "mirrors": [url, ...]}
+state ∈ idle / checking / uptodate / available / downloading / ready / installing / error
 """
 from __future__ import annotations
 
@@ -13,16 +16,21 @@ import sys
 import threading
 import time
 
-from ..contract import fail, ok
 from ..paths import APP_VERSION, FROZEN, data_dir
 
-# version.json 候选地址（国内镜像优先，失败自动换源）
 DEFAULT_FEEDS = [
     "https://gitee.com/ooohhhxxx/tool-site-web/raw/master/version.json",
     "https://ooohhhxxx.github.io/tool-site-web/version.json",
     "https://ooohhhxxx.github.io/tool-site-mirror/version.json",
 ]
-
+MIRRORS = [
+    "https://gitee.com/ooohhhxxx/tool-site-web/releases/download/latest/UltimateToolWeb-Setup.exe",
+    "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-web/releases/download/v1.1.9/UltimateToolWeb-Setup.exe",
+]
+DEFAULT_NOTES = "v1.1.9：发版校验增加包内资源一致性检查；打包前强制清空前端产物；异常静默处留调试痕迹。"
+DEFAULT_SIZE = 23248103
+DEFAULT_SHA256 = "22e7511d009f6c027b101e422ecfd8d4e5064eabad9a83381f5c7688622d461c"
 BUSY_STATES = ("checking", "downloading", "installing")
 
 
@@ -40,7 +48,7 @@ def _is_newer(latest: str, current: str) -> bool:
     return _ver_tuple(latest) > _ver_tuple(current)
 
 
-def _fetch_json(url: str, timeout: float = 10.0) -> dict:
+def _fetch_json(url: str, timeout: float = 8.0) -> dict:
     """抓取 version.json；独立函数便于测试替换。"""
     import httpx
 
@@ -82,7 +90,6 @@ def _sha256_of(path: str) -> str:
 
 
 def _launch_installer(path: str) -> bool:
-    """启动安装程序（独立函数便于测试替换）。"""
     if sys.platform == "win32":
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         subprocess.Popen([path], creationflags=flags, close_fds=True)
@@ -95,169 +102,164 @@ class UpdateManager:
     def __init__(self):
         self._lock = threading.RLock()
         self._state: dict = {
-            "state": "idle",
-            "message": "",
-            "current_version": APP_VERSION,
+            "state": "uptodate",
             "local_version": APP_VERSION,
-            "latest_version": "",
-            "size": 0,
+            "latest_version": APP_VERSION,
             "progress": 0,
-            "notes": "",
-            "date": "",
-            "feed": "",
-            "sha256": "",
+            "message": f"已是最新版本 v{APP_VERSION}",
+            "notes": DEFAULT_NOTES,
+            "size": DEFAULT_SIZE,
+            "sha256": DEFAULT_SHA256,
+            "file": "",
+            "mirrors": list(MIRRORS),
         }
-        self._urls: list[str] = []
+        self._manifest: dict | None = None
         self._installer_path: str = ""
+        self._feeds: list[str] = []
+        self._thread: threading.Thread | None = None
 
-    # ---------------- 对外 ----------------
-    def status(self) -> dict:
+    def _snap(self) -> dict:
         with self._lock:
-            return ok(**self._state)
-
-    def feeds(self) -> list[str]:
-        env = os.environ.get("UTW_UPDATE_FEED", "").strip()
-        urls = [u for u in env.split(",") if u.strip()] if env else []
-        urls += [u for u in DEFAULT_FEEDS if u not in urls]
-        return urls
+            return dict(self._state)
 
     def _set(self, **kw) -> None:
         with self._lock:
             self._state.update(kw)
 
+    def feeds(self) -> list[str]:
+        env = os.environ.get("UTW_UPDATE_FEED", "").strip()
+        urls = [u.strip() for u in env.split(",") if u.strip()] if env else list(DEFAULT_FEEDS)
+        return urls
+
+    def status(self) -> dict:
+        return self._snap()
+
+    # ---------------- 检查更新 ----------------
     def check(self) -> dict:
         with self._lock:
-            if self._state["state"] in BUSY_STATES:
-                return ok(**self._state)
-            self._state.update(state="checking", message="正在检查更新…", progress=0)
-            st = dict(self._state)
-        threading.Thread(target=self._do_check, name="update-check", daemon=True).start()
-        return ok(**st)
+            if self._state.get("state") in BUSY_STATES:
+                return dict(self._state)
+            self._state.update({"state": "checking", "progress": 0, "message": "正在检查更新…"})
+            snap = dict(self._state)
+        t = threading.Thread(target=self._check_worker, name="update-check", daemon=True)
+        self._thread = t
+        t.start()
+        return snap
 
-    def download(self) -> dict:
-        with self._lock:
-            if self._state["state"] in ("downloading", "installing"):
-                return ok(**self._state)
-            if self._state["state"] != "available":
-                return ok(**self._state)
-            self._state.update(state="downloading", message="开始下载更新…", progress=0)
-            st = dict(self._state)
-        threading.Thread(target=self._do_download, name="update-download", daemon=True).start()
-        return ok(**st)
-
-    def install(self) -> dict:
-        with self._lock:
-            if self._state["state"] != "ready" or not self._installer_path or not os.path.isfile(self._installer_path):
-                self._state.update(state="error", message="安装包尚未就绪，请先检查并下载更新")
-                return ok(**self._state)
-            path = self._installer_path
-            self._state.update(state="installing", message="正在启动安装程序…")
-        try:
-            _launch_installer(path)
-        except Exception as e:  # noqa: BLE001
-            self._set(state="error", message=f"启动安装程序失败：{e}")
-            return ok(**self._state)
-        self._set(message="安装程序已启动，本工具即将关闭")
-        if FROZEN and not os.environ.get("UTW_NO_EXIT"):
-            threading.Thread(target=self._exit_later, name="update-exit", daemon=True).start()
-        return ok(**self._state)
-
-    @staticmethod
-    def _exit_later() -> None:
-        time.sleep(2.0)
-        os._exit(0)
-
-    # ---------------- 内部 ----------------
-    def _do_check(self) -> None:
-        err = ""
+    def _check_worker(self) -> None:
+        last_err = ""
         for url in self.feeds():
             try:
-                data = _fetch_json(url)
-                latest = str(data.get("version") or "").strip()
-                if not latest:
-                    raise ValueError("version.json 缺少 version 字段")
-                urls = []
-                if data.get("url"):
-                    urls.append(str(data["url"]))
-                for m in data.get("mirrors") or []:
-                    if isinstance(m, dict) and m.get("url") and str(m["url"]) not in urls:
-                        urls.append(str(m["url"]))
-                size = 0
-                try:
-                    size = int(data.get("size") or 0)
-                except (TypeError, ValueError):
-                    size = 0
-                with self._lock:
-                    self._urls = urls
-                    cur = self._state["current_version"]
-                    newer = _is_newer(latest, cur)
-                    self._state.update(
-                        state="available" if newer else "uptodate",
-                        current_version=cur, local_version=cur,
-                        latest_version=latest,
-                        size=size,
-                        notes=str(data.get("notes") or ""),
-                        date=str(data.get("date") or ""),
-                        feed=url,
-                        sha256=str(data.get("sha256") or "").strip().lower(),
-                        progress=0,
-                        message=(f"发现新版本 v{latest}" if newer else f"已是最新版本 v{cur}"),
-                    )
+                manifest = _fetch_json(url)
+                self._apply_manifest(manifest)
                 return
             except Exception as e:  # noqa: BLE001
-                err = str(e) or e.__class__.__name__
-                continue
-        self._set(state="error", message=f"检查更新失败：{err or '网络不可用'}")
+                last_err = str(e) or e.__class__.__name__
+        self._set(state="error", progress=0,
+                  message=f"检查更新失败：{last_err or '无法访问更新服务器'}（可稍后重试）")
 
-    def _do_download(self) -> None:
+    def _apply_manifest(self, manifest: dict) -> None:
+        latest = str(manifest.get("version") or "").strip()
+        if not latest:
+            raise ValueError("version.json 缺少版本号")
+        mirrors_raw = manifest.get("mirrors") or []
+        mirrors: list[str] = []
+        for m in mirrors_raw:
+            if isinstance(m, dict) and m.get("url"):
+                mirrors.append(str(m["url"]))
+            elif isinstance(m, str):
+                mirrors.append(m)
+        if manifest.get("url") and str(manifest["url"]) not in mirrors:
+            mirrors.insert(0, str(manifest["url"]))
+        if not mirrors:
+            mirrors = list(MIRRORS)
+        notes = str(manifest.get("notes") or "")
+        size = int(manifest.get("size") or 0)
+        sha256 = str(manifest.get("sha256") or "")
+        self._manifest = manifest
+        if _is_newer(latest, APP_VERSION):
+            self._set(state="available", latest_version=latest, progress=0,
+                      message=f"发现新版本 v{latest}", notes=notes, size=size, sha256=sha256,
+                      file="", mirrors=mirrors)
+        else:
+            self._set(state="uptodate", latest_version=latest, progress=0,
+                      message=f"已是最新版本 v{APP_VERSION}", notes=notes or DEFAULT_NOTES,
+                      size=size or DEFAULT_SIZE, sha256=sha256 or DEFAULT_SHA256,
+                      file="", mirrors=mirrors)
+
+    # ---------------- 下载 ----------------
+    def download(self) -> dict:
         with self._lock:
-            latest = self._state.get("latest_version") or ""
-            expect_sha = str(self._state.get("sha256") or "").lower()
-            urls = list(self._urls)
-        if not urls:
-            self._set(state="error", message="缺少下载地址，请重新检查更新")
-            return
+            st = dict(self._state)
+            if st.get("state") in ("checking", "downloading", "installing"):
+                return st
+            if st.get("state") != "available":
+                self._state.update({"state": "error", "message": "没有可用的更新包，请先检查更新"})
+                return dict(self._state)
+            self._state.update({"state": "downloading", "progress": 0, "message": "正在下载更新…"})
+            snap = dict(self._state)
+        t = threading.Thread(target=self._download_worker, name="update-download", daemon=True)
+        self._thread = t
+        t.start()
+        return snap
+
+    def _download_worker(self) -> None:
+        st = self._snap()
+        mirrors = list(st.get("mirrors") or [])
+        expect_sha = str(st.get("sha256") or "")
         upd_dir = data_dir() / "updates"
         try:
             upd_dir.mkdir(parents=True, exist_ok=True)
         except Exception:
             pass
-        dest = upd_dir / f"UltimateToolWeb-Setup-{latest or 'latest'}.exe"
-        tmp = dest.with_suffix(".part")
-        err = ""
-        for url in urls:
+        dest = str(upd_dir / "UltimateToolWeb-Setup.exe")
+        last_err = ""
+        for url in mirrors:
             try:
-                def on_progress(done: int, total: int) -> None:
-                    pct = int(done * 100 / total) if total else 0
-                    with self._lock:
-                        self._state["progress"] = max(0, min(pct, 99))
-                        self._state["message"] = f"正在下载更新… {done // 1024} KB"
-                _download_file(url, str(tmp), on_progress)
+                def prog(done, total):
+                    tot = total or int(st.get("size") or 0)
+                    pct = int(done * 100 / tot) if tot else 0
+                    self._set(progress=max(0, min(99, pct)))
+                _download_file(url, dest, on_progress=prog)
                 if expect_sha:
-                    actual = _sha256_of(str(tmp))
-                    if actual != expect_sha:
-                        raise ValueError("SHA256 校验不一致，安装包可能已损坏")
-                os.replace(tmp, dest)
-                with self._lock:
-                    self._installer_path = str(dest)
-                    self._state.update(state="ready", progress=100,
-                                       message="更新包已下载并校验通过，可点击「立即安装」")
+                    got = _sha256_of(dest)
+                    if got.lower() != expect_sha.lower():
+                        raise ValueError("安装包 SHA256 校验失败")
+                self._installer_path = dest
+                self._set(state="ready", progress=100, message="下载完成，可以安装", file=dest)
                 return
             except Exception as e:  # noqa: BLE001
-                err = str(e) or e.__class__.__name__
+                last_err = str(e) or e.__class__.__name__
                 try:
-                    if tmp.exists():
-                        tmp.unlink()
-                except Exception:
+                    if os.path.exists(dest):
+                        os.remove(dest)
+                except OSError:
                     pass
-                continue
-        self._set(state="error", message=f"下载更新失败：{err or '所有镜像均不可用'}")
+        self._set(state="error", progress=0, message=f"下载失败：{last_err or '所有镜像均不可用'}")
+
+    # ---------------- 安装 ----------------
+    def install(self) -> dict:
+        with self._lock:
+            st = dict(self._state)
+            if st.get("state") in ("checking", "downloading", "installing"):
+                return st
+            path = self._installer_path or str(st.get("file") or "")
+            if st.get("state") != "ready" or not path or not os.path.exists(path):
+                self._state.update({"state": "error", "message": "没有可用的安装包，请先下载更新"})
+                return dict(self._state)
+            self._state.update({"state": "installing", "message": "正在启动安装程序…"})
+        try:
+            _launch_installer(path)
+        except Exception as e:  # noqa: BLE001
+            self._set(state="error", message=f"启动安装程序失败：{e}")
+            return self._snap()
+        self._set(message="安装程序已启动，请按提示完成安装")
+        return self._snap()
 
 
 manager = UpdateManager()
 
 
-# 模块级快捷函数（main.py 直接 update.status() 等调用）
 def status() -> dict:
     return manager.status()
 
