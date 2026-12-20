@@ -37,7 +37,13 @@ UltimateToolWeb/
   frontend/
     v1.1.9-dist/             原版 v1.1.9 前端构建产物（发布默认使用）
     src/                     自研 Vue3 界面（可选，默认不构建）
-  scripts/                   开发与发布脚本（patch_frontend.py：原版前端最小补丁，构建前自动执行）
+  assets/app.ico             程序图标（安装包与快捷方式图标）
+  scripts/                   开发与发布脚本
+    patch_frontend.py        原版前端最小补丁（选中即复制开关，构建前自动执行）
+    build_release.bat        一键构建：前端补丁 → backend/static → PyInstaller → Setup.exe
+    build_installer.bat      调用 Inno Setup 生成 dist\UltimateToolWeb-Setup.exe
+    installer.iss            Inno Setup 安装包脚本（与旧版相同 AppId/安装目录/快捷方式）
+    installer/ChineseSimplified.isl  安装向导简体中文语言文件
   UltimateToolWeb.spec       PyInstaller 配置（打包 static 与 app/data）
   requirements.txt           后端依赖
 ```
@@ -77,8 +83,17 @@ cd backend
 scripts\build_release.bat
 ```
 
-依次执行：检查 `frontend\v1.1.9-dist` → 复制到 `backend\static` → PyInstaller 打包，产物位于 `dist\UltimateToolWeb\UltimateToolWeb.exe`。
-安装包（Setup.exe）可用 Inno Setup 对 `dist\UltimateToolWeb` 目录再封装。
+依次执行：① 检查并给 `frontend\v1.1.9-dist` 打前端补丁 → ② 复制到 `backend\static` → ③ PyInstaller 打包 `dist\UltimateToolWeb\UltimateToolWeb.exe`（免安装目录版）→ ④ `scripts\build_installer.bat` 用 Inno Setup 生成安装包 `dist\UltimateToolWeb-Setup.exe`（约 22 MB）。
+
+单独打安装包：`scripts\build_installer.bat`（需要 Inno Setup 6 的 `ISCC.exe`：自动查找常见安装路径，也可用环境变量 `INNO_SETUP_ISCC` 指定）。
+
+安装包行为（与旧版 v1.1.9 安装程序保持一致）：
+
+- AppId 沿用 `{C7E91A24-3B58-4D16-9F02-8A6D5E4B1C33}`，可直接覆盖升级旧版，不会产生重复卸载项
+- 按用户安装到 `%LOCALAPPDATA%\Programs\UltimateToolWeb`（无需管理员）
+- 桌面快捷方式「调试工具」、开始菜单「调试工具 桌面版」下的「调试工具」「卸载」
+- 控制面板卸载项名称「调试工具 1.1.9 桌面版」，卸载程序 `unins000.exe`
+- 安装向导为简体中文，安装完成可选直接运行
 
 ## 版本与更新
 

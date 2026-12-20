@@ -1,28 +1,35 @@
 @echo off
-rem ä¸€é”®æ„å»ºï¼šä½¿ç”¨åŸç‰ˆ v1.1.9 å‰ç«¯é™æ€äº§ç‰© -> å¤åˆ¶åˆ° backend\static -> PyInstaller æ‰“åŒ…
+rem Ò»¼ü¹¹½¨£ºÔ­°æ v1.1.9 Ç°¶Ë¾²Ì¬²úÎï -> ¸´ÖÆµ½ backend\static -> PyInstaller ´ò°ü -> Inno Setup °²×°°ü
 setlocal
 cd /d "%~dp0\.."
 
-echo [1/3] æ£€æŸ¥åŸç‰ˆ v1.1.9 å‰ç«¯äº§ç‰©...
+echo [1/4] ¼ì²éÔ­°æ v1.1.9 Ç°¶Ë²úÎï...
 if not exist frontend\v1.1.9-dist\index.html (
-  echo ç¼ºå°‘ frontend\v1.1.9-dist\index.htmlï¼Œæ— æ³•æ„å»º
+  echo È±ÉÙ frontend\v1.1.9-dist\index.html£¬ÎŞ·¨¹¹½¨
   exit /b 1
 )
 
-echo [1.5/3] æ‰“å‰ç«¯è¡¥ä¸ï¼ˆé€‰ä¸­å³å¤åˆ¶å¼€å…³ï¼Œå¹‚ç­‰ï¼‰...
+echo [1.5/4] ´òÇ°¶Ë²¹¶¡£¨Ñ¡ÖĞ¼´¸´ÖÆ¿ª¹Ø£¬ÃİµÈ£©...
 set PY0=python
 if exist .venv\Scripts\python.exe set PY0=.venv\Scripts\python.exe
 "%PY0%" scripts\patch_frontend.py || exit /b 1
 
-echo [2/3] å¤åˆ¶é™æ€èµ„æºåˆ° backend\static...
+echo [2/4] ¸´ÖÆ¾²Ì¬×ÊÔ´µ½ backend\static...
 if exist backend\static rmdir /s /q backend\static
 xcopy /e /i /q frontend\v1.1.9-dist backend\static >nul || exit /b 1
 
-echo [3/3] PyInstaller æ‰“åŒ…...
+echo [3/4] PyInstaller ´ò°ü...
 set PY=python
 if exist .venv\Scripts\python.exe set PY=.venv\Scripts\python.exe
 "%PY%" -m PyInstaller --noconfirm UltimateToolWeb.spec || exit /b 1
 
 echo.
-echo æ„å»ºå®Œæˆï¼šdist\UltimateToolWeb\UltimateToolWeb.exe
+echo [4/4] Éú³É°²×°°ü Setup.exe...
+call "%~dp0build_installer.bat"
+if errorlevel 2 echo ÒÑÌø¹ı°²×°°ü£¨Î´ÕÒµ½ Inno Setup 6 ±àÒëÆ÷£©
+
+echo.
+echo ¹¹½¨Íê³É£º
+echo   Ãâ°²×°Ä¿Â¼°æ£ºdist\UltimateToolWeb\UltimateToolWeb.exe
+echo   °²×°°ü£º      dist\UltimateToolWeb-Setup.exe
 endlocal
