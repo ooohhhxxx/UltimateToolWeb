@@ -19,18 +19,18 @@ import time
 from ..paths import APP_VERSION, FROZEN, data_dir
 
 DEFAULT_FEEDS = [
-    "https://gitee.com/ooohhhxxx/tool-site-web/raw/master/version.json",
     "https://ooohhhxxx.github.io/tool-site-web/version.json",
     "https://ooohhhxxx.github.io/tool-site-mirror/version.json",
+    "https://gitee.com/ooohhhxxx/tool-site-web/raw/master/version.json",
 ]
 MIRRORS = [
+    "https://ooohhhxxx.github.io/tool-site-web/UltimateToolWeb-Setup.exe",
+    "https://github.com/ooohhhxxx/tool-site-web/raw/main/UltimateToolWeb-Setup.exe",
     "https://gitee.com/ooohhhxxx/tool-site-web/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-web/releases/download/v1.1.9/UltimateToolWeb-Setup.exe",
 ]
-DEFAULT_NOTES = "v1.1.9：发版校验增加包内资源一致性检查；打包前强制清空前端产物；异常静默处留调试痕迹。"
-DEFAULT_SIZE = 23248103
-DEFAULT_SHA256 = "22e7511d009f6c027b101e422ecfd8d4e5064eabad9a83381f5c7688622d461c"
+DEFAULT_NOTES = "v1.1.10：修复桌面版导出/下载无反应；修复状态栏提示不显示；HTTP 历史回填带主机、串口未选端口有提示、场景菜单置灰说明原因。"
+DEFAULT_SIZE = 22295047
+DEFAULT_SHA256 = "368a2ca03953e1470f73e5e734d4381ed1e409331d781a0eb1a23d9fa0c73d18"
 BUSY_STATES = ("checking", "downloading", "installing")
 
 
