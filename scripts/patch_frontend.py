@@ -1,15 +1,22 @@
 # -*- coding: utf-8 -*-
-"""对原版 v1.1.9 前端产物打最小补丁（幂等，可重复执行）：
+"""对原版 v1.1.9 前端产物打最小补丁（按补丁项幂等，可重复执行）：
 
-1. index-DXWJOkhb.js：终端选中文字自动复制前读取 localStorage["utweb.term.autoCopy"]，
+A. index-DXWJOkhb.js：终端选中文字自动复制前读取 localStorage["utweb.term.autoCopy"]，
    值为 "0" 时不自动复制（默认/未设置仍为原版行为：自动复制）。
-2. index.html：引入 assets/utw-settings-fix.js（设置 → 快捷键卡片里的「选中即复制」开关）。
+B. index.html：引入 assets/utw-settings-fix.js（设置 → 快捷键卡片里的「选中即复制」开关）。
+C. HTTP 调试：点击「历史」回填时把完整 URL 拆回「主机 + 接口路径」，不再留下空主机。
+D. 串口调试：未选择端口时「打开串口」仍可点击并提示「请先选择串口」（原为静默置灰）。
+E. 状态栏提示：修正 9 个页面的 hint 事件处理器的错误包装，底部状态栏恢复正常显示
+   「设置已保存」「已打开运行日志」「正在检查更新…」等提示（原版恒定显示「切换到 xx」）。
+F. 场景编排：「···」菜单里置灰项补充悬停原因（先运行/先选中/无步骤）。
+G. 轻提示 toast 停留时间 2600ms → 3200ms，便于看清。
 
 用法：python scripts/patch_frontend.py [dist_dir]
 默认 dist_dir = frontend/v1.1.9-dist
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -18,39 +25,138 @@ DIST = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "frontend" /
 JS = DIST / "assets" / "index-DXWJOkhb.js"
 HTML = DIST / "index.html"
 
-MARK = "utweb.term.autoCopy"
-OLD = (
+# ---------- A. 选中即复制开关 ----------
+MARK_A = "utweb.term.autoCopy"
+OLD_A = (
     "f.onSelectionChange(()=>{const re=f.getSelection();!re||re===c||"
     "(clearTimeout(v),v=setTimeout(()=>{c=re,F(!0)},120))})"
 )
-NEW = (
+NEW_A = (
     "f.onSelectionChange(()=>{const re=f.getSelection();!re||re===c||"
     "(clearTimeout(v),v=setTimeout(()=>{c=re,"
     "(function(){try{return localStorage.getItem(\"utweb.term.autoCopy\")!==\"0\"}catch(e){return!0}})()"
     "&&F(!0)},120))})"
 )
+
+# ---------- C. HTTP 历史回填：拆出主机与路径 ----------
+MARK_C = 'v.value.host=(String(R.url||"").match(/^https?:\\/\\/[^\\/?#]+/i)||[""])[0]'
+OLD_C = 'v.value.method=R.method||"POST",v.value.host="",v.value.basePath="",v.value.path=R.url||""'
+NEW_C = (
+    'v.value.method=R.method||"POST",'
+    'v.value.host=(String(R.url||"").match(/^https?:\\/\\/[^\\/?#]+/i)||[""])[0],'
+    'v.value.basePath="",'
+    'v.value.path=(String(R.url||"").replace(/^https?:\\/\\/[^\\/?#]+/i,"")||"/")'
+)
+
+# ---------- D. 串口未选端口给出提示 ----------
+MARK_D = "请先选择串口"
+OLD_D1 = 'a("button",{class:"btn primary",disabled:h.value||!C.port,onClick:ge},"打开串口",8,mb)'
+NEW_D1 = (
+    'a("button",{class:"btn primary",disabled:h.value,'
+    'title:C.port?"":"请先选择串口",onClick:ge},"打开串口",8,mb)'
+)
+OLD_D2 = 'async function ge(){l("connecting")'
+NEW_D2 = 'async function ge(){if(!C.port){S("请先选择串口","err");return}l("connecting")'
+
+# ---------- E. 状态栏 hint 处理器 ----------
+MARK_E = '=ne=>Oe("'
+RE_E = re.compile(r'=ne=>Oe\(("(?:ssh|modbus|s7|serial|audit|scenario|http|kb|settings)")\)')
+
+# ---------- F. 场景「···」菜单置灰原因 ----------
+MARK_F = "先运行一次场景，产生运行结果后才能导出报告"
+OLD_F = (
+    '{label:"删除这条场景",danger:!0,disabled:b.value||!g.value,action:re},'
+    '{label:"导出报告",hint:"Markdown",disabled:!c.value||b.value,action:me},'
+    '{label:"导出场景",hint:"JSON，可备份/分享",disabled:!n.steps.length,action:ce}'
+)
+NEW_F = (
+    '{label:"删除这条场景",danger:!0,disabled:b.value||!g.value,'
+    'title:b.value||!g.value?"请先选中一条已保存的场景":"",action:re},'
+    '{label:"导出报告",hint:"Markdown",disabled:!c.value||b.value,'
+    'title:!c.value||b.value?"先运行一次场景，产生运行结果后才能导出报告":"",action:me},'
+    '{label:"导出场景",hint:"JSON，可备份/分享",disabled:!n.steps.length,'
+    'title:!n.steps.length?"当前没有可导出的步骤":"",action:ce}'
+)
+
+# ---------- G. toast 停留时间 ----------
+MARK_G = "M.value.filter(X=>X.id!==ne)},3200)"
+OLD_G = "M.value.filter(X=>X.id!==ne)},2600)"
+NEW_G = "M.value.filter(X=>X.id!==ne)},3200)"
+
 SCRIPT_TAG = '    <script src="/assets/utw-settings-fix.js" defer></script>'
 
 
-def patch_js() -> str:
-    s = JS.read_text(encoding="utf-8")
-    if MARK in s:
-        return "js: 已是补丁版本，跳过"
-    if s.count(OLD) != 1:
-        raise SystemExit(f"未找到唯一的补丁锚点（count={s.count(OLD)}），前端产物版本不符")
-    JS.write_text(s.replace(OLD, NEW), encoding="utf-8")
-    return "js: 已加入选中即复制开关判断"
+def apply_js(s: str) -> tuple[str, list[str]]:
+    msgs: list[str] = []
+
+    # A
+    if MARK_A in s:
+        msgs.append("A 选中即复制: 已是补丁版本，跳过")
+    elif s.count(OLD_A) == 1:
+        s = s.replace(OLD_A, NEW_A)
+        msgs.append("A 选中即复制: 已加入开关判断")
+    else:
+        raise SystemExit(f"[A] 未找到唯一的补丁锚点（count={s.count(OLD_A)}），前端产物版本不符")
+
+    # C
+    if MARK_C in s:
+        msgs.append("C HTTP 历史回填主机: 已是补丁版本，跳过")
+    elif s.count(OLD_C) == 1:
+        s = s.replace(OLD_C, NEW_C)
+        msgs.append("C HTTP 历史回填主机: 已拆回 主机 + 路径")
+    else:
+        raise SystemExit(f"[C] 未找到唯一的补丁锚点（count={s.count(OLD_C)}），前端产物版本不符")
+
+    # D
+    if MARK_D in s:
+        msgs.append("D 串口未选端口提示: 已是补丁版本，跳过")
+    elif s.count(OLD_D1) == 1 and s.count(OLD_D2) == 1:
+        s = s.replace(OLD_D1, NEW_D1).replace(OLD_D2, NEW_D2)
+        msgs.append("D 串口未选端口提示: 打开按钮可点并提示「请先选择串口」")
+    else:
+        raise SystemExit(
+            f"[D] 未找到唯一的补丁锚点（btn={s.count(OLD_D1)} ge={s.count(OLD_D2)}），前端产物版本不符"
+        )
+
+    # E
+    if MARK_E not in s:
+        msgs.append("E 状态栏 hint: 已是补丁版本，跳过")
+    else:
+        s, n = RE_E.subn(r"=Oe(\1)", s)
+        if n != 9 or MARK_E in s:
+            raise SystemExit(f"[E] hint 处理器替换数量异常（replaced={n} remaining={s.count(MARK_E)}）")
+        msgs.append(f"E 状态栏 hint: 已修正 {n} 个页面的 hint 处理器")
+
+    # F
+    if MARK_F in s:
+        msgs.append("F 场景菜单置灰原因: 已是补丁版本，跳过")
+    elif s.count(OLD_F) == 1:
+        s = s.replace(OLD_F, NEW_F)
+        msgs.append("F 场景菜单置灰原因: 已补充悬停原因")
+    else:
+        raise SystemExit(f"[F] 未找到唯一的补丁锚点（count={s.count(OLD_F)}），前端产物版本不符")
+
+    # G
+    if MARK_G in s:
+        msgs.append("G toast 停留时间: 已是补丁版本，跳过")
+    elif s.count(OLD_G) == 1:
+        s = s.replace(OLD_G, NEW_G)
+        msgs.append("G toast 停留时间: 2600ms → 3200ms")
+    else:
+        raise SystemExit(f"[G] 未找到唯一的补丁锚点（count={s.count(OLD_G)}），前端产物版本不符")
+
+    return s, msgs
 
 
 def patch_html() -> str:
     s = HTML.read_text(encoding="utf-8")
     if "utw-settings-fix.js" in s:
-        return "html: 已引入 utw-settings-fix.js，跳过"
+        return "B index.html: 已引入 utw-settings-fix.js，跳过"
     if "</body>" not in s:
         raise SystemExit("index.html 缺少 </body>")
     s = s.replace("  </body>", SCRIPT_TAG + "\n  </body>")
     HTML.write_text(s, encoding="utf-8")
-    return "html: 已引入 utw-settings-fix.js"
+    return "B index.html: 已引入 utw-settings-fix.js"
 
 
 def main() -> None:
@@ -60,8 +166,13 @@ def main() -> None:
     if not helper.is_file():
         raise SystemExit(f"找不到补丁脚本：{helper}")
     print(f"patch_frontend: {DIST}")
-    print(" ", patch_js())
-    print(" ", patch_html())
+    s = JS.read_text(encoding="utf-8")
+    s2, msgs = apply_js(s)
+    if s2 != s:
+        JS.write_text(s2, encoding="utf-8")
+    for m in msgs:
+        print("  " + m)
+    print("  " + patch_html())
 
 
 if __name__ == "__main__":
