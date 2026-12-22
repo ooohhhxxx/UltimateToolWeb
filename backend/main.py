@@ -7,32 +7,22 @@
 """
 from __future__ import annotations
 
-import asyncio
-import csv
-import io
 import json
 import os
-import time
-import uuid
 from datetime import datetime
-from pathlib import Path
-from urllib.parse import quote, urlencode
-from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Form, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import secret, store
+from app import store
 from app.routers import common
 from app.contract import ApiError
 from app.paths import APP_NAME, APP_VERSION, data_dir, static_dir
-from app.services import audit, http_client, kb, update
 from app.services.modbus import manager as modbus
 from app.services.s7 import manager as s7
-from app.services.scenario import manager as scenario
 from app.services.serial_service import manager as serial
 from app.services.ssh import manager as ssh
 

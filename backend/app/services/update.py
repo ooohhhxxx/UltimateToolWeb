@@ -26,10 +26,10 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.11/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.12/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
-DEFAULT_NOTES = "v1.1.11：连接记录密码改用 Windows DPAPI 加密存储（旧明文自动迁移）；检查更新并发探测更新源、超时更短；SFTP 下载改为线程池流式读取；存储与审计写入优化；后端路由按领域拆分。"
+DEFAULT_NOTES = "v1.1.12：审计日志改为追加式 JSONL 存储（写入 70ms→2ms，日志页查询 400ms→1.4ms，旧数据自动迁移并保留备份）；清理入口文件冗余导入。"
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。
 DEFAULT_SIZE = 0

@@ -1,6 +1,10 @@
-# UltimateToolWeb — 调试工具（v1.1.11 优化版）
+# UltimateToolWeb — 调试工具（v1.1.12 性能优化版）
 
-> **当前发布版本：v1.1.11**（2026-12-22，代码优化版：DPAPI 加密存储连接密码、检查更新并发探测、SFTP 下载线程池流式读取、存储写入优化、后端路由拆分）。国内下载优先走 Gitee 镜像：`https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe`（程序默认更新源也已改为 Gitee 优先、GitHub Pages 备用）。
+> **当前发布版本：v1.1.12**（2026-12-22，性能优化版：审计日志改为追加式 JSONL 存储——写入 70ms→2ms、日志页查询 400ms→1.4ms，旧 audit_logs.json 自动迁移并保留备份；清理入口文件冗余导入）。国内下载优先走 Gitee 镜像：`https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe`（程序默认更新源也已改为 Gitee 优先、GitHub Pages 备用）。
+>
+> **v1.1.11**（2026-12-22）：DPAPI 加密存储连接密码、检查更新并发探测、SFTP 下载线程池流式读取、存储写入优化、后端路由拆分。
+>
+> **v1.1.11**（2026-12-22）：DPAPI 加密存储连接密码、检查更新并发探测、SFTP 下载线程池流式读取、存储写入优化、后端路由拆分。
 >
 > **v1.1.10**（2026-12-20）：在 v1.1.9 重建版基础上修复：桌面版导出/下载无反应、状态栏提示不显示、HTTP 历史回填不带主机、串口未选端口无提示、场景菜单置灰无原因、轻提示停留过短；并开启在线自检更新（`version.json` 发布版本已升到 1.1.10，旧版 1.1.9 客户端可直接检查到并下载更新）。
 >
