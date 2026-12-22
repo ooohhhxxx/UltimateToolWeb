@@ -1,10 +1,10 @@
-﻿; 调试工具 v1.1.10 安装包脚本（Inno Setup 6）
-; 与原版 v1.1.9 安装程序保持一致的 AppId、安装目录、快捷方式与卸载项名称（当前构建版本 v1.1.10）。
+﻿; 调试工具 v1.1.11 安装包脚本（Inno Setup 6）
+; 与原版 v1.1.9 安装程序保持一致的 AppId、安装目录、快捷方式与卸载项名称（当前构建版本 v1.1.11）。
 ; 用法：ISCC.exe scripts\installer.iss   产物：dist\UltimateToolWeb-Setup.exe
 
 #define MyAppName "调试工具"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.10"
+  #define MyAppVersion "1.1.11"
 #endif
 #define MyAppPublisher "ooohhhxxx"
 #define MyAppURL "https://ooohhhxxx.github.io/tool-site-web/"

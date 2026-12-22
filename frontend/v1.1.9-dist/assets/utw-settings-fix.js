@@ -50,6 +50,8 @@
   var pending = false;
   function schedule() {
     if (pending) return;
+    // 开关已注入时无需再扫描整页（Vue 切走设置页会销毁 DOM，开关消失后会自动恢复扫描）
+    if (document.querySelector("button.sw[data-utw-autocopy]")) return;
     pending = true;
     (window.requestAnimationFrame || window.setTimeout)(function () {
       pending = false;
@@ -58,6 +60,7 @@
   }
 
   try {
+    // 只观察元素增删（不观察文本/属性变化），避免无关重绘触发扫描
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
   } catch (e) {}
   window.addEventListener("storage", schedule);

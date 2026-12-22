@@ -37,8 +37,19 @@ class JsonStore:
 
     def _flush(self) -> None:
         tmp = self.path.with_name(f"{self.path.name}.{uuid.uuid4().hex[:8]}.tmp")
-        tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(self._data, ensure_ascii=False, indent=2))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except Exception:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+            raise
 
     def read(self) -> Any:
         with self._lock:
@@ -48,14 +59,18 @@ class JsonStore:
         with self._lock:
             self._data = copy.deepcopy(value)
             self._flush()
-            return self.read()
+            return copy.deepcopy(self._data)
 
-    def update(self, fn: Callable[[Any], Any]) -> Any:
-        """fn 就地修改数据，返回值忽略；整个过程持锁。"""
+    def mutate(self, fn: Callable[[Any], Any]) -> None:
+        """fn 就地修改数据（不额外深拷贝整份数据），持锁并落盘。"""
         with self._lock:
             fn(self._data)
             self._flush()
-            return self.read()
+
+    def update(self, fn: Callable[[Any], Any]) -> Any:
+        """fn 就地修改数据，返回值忽略；整个过程持锁。"""
+        self.mutate(fn)
+        return self.read()
 
 
 # ---------- 默认设置（与 v1.1.9 完全一致） ----------
@@ -105,10 +120,10 @@ _audit_logs = JsonStore("audit_logs.json", [])
 def settings() -> dict:
     """默认设置 + 已保存覆盖项（支持前端自行追加的 serialForm/serialHistory/sshSnippets 等键）。"""
     d = copy.deepcopy(DEFAULT_SETTINGS)
-    stored = _settings.read() or {}
+    stored = _settings.read() or {}  # read() 已返回独立副本，无需再逐项深拷贝
     if isinstance(stored, dict):
         for k, v in stored.items():
-            d[k] = copy.deepcopy(v)
+            d[k] = v
     return d
 
 
@@ -173,6 +188,19 @@ def audit_logs() -> list:
 
 def save_audit_logs(rows: list) -> list:
     return _audit_logs.write(rows)
+
+
+def mutate_audit_logs(fn: Callable[[list], Any]) -> None:
+    """就地追加/裁剪审计日志，避免每次全量读+深拷贝+回写。"""
+    _audit_logs.mutate(fn)
+
+
+def mutate_http_data(fn: Callable[[dict], Any]) -> None:
+    _http.mutate(fn)
+
+
+def mutate_scenario_runs(fn: Callable[[list], Any]) -> None:
+    _scenario_runs.mutate(fn)
 
 
 def reset_all_for_tests() -> None:

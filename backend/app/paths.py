@@ -7,7 +7,7 @@ import pathlib
 import sys
 
 APP_NAME = "UltimateToolWeb"
-APP_VERSION = "1.1.10"
+APP_VERSION = "1.1.11"
 
 FROZEN = bool(getattr(sys, "frozen", False))
 

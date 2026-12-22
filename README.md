@@ -1,8 +1,8 @@
-# UltimateToolWeb — 调试工具（v1.1.10 重建修复版）
+# UltimateToolWeb — 调试工具（v1.1.11 优化版）
 
-> **当前发布版本：v1.1.10**（2026-12-20，2026-12-21 增补 Gitee 国内镜像）。国内下载优先走 Gitee 镜像：`https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe`（程序默认更新源也已改为 Gitee 优先、GitHub Pages 备用）。
+> **当前发布版本：v1.1.11**（2026-12-22，代码优化版：DPAPI 加密存储连接密码、检查更新并发探测、SFTP 下载线程池流式读取、存储写入优化、后端路由拆分）。国内下载优先走 Gitee 镜像：`https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe`（程序默认更新源也已改为 Gitee 优先、GitHub Pages 备用）。
 >
-> **当前发布版本：v1.1.10**（2026-12-20）。在 v1.1.9 重建版基础上修复：桌面版导出/下载无反应、状态栏提示不显示、HTTP 历史回填不带主机、串口未选端口无提示、场景菜单置灰无原因、轻提示停留过短；并开启在线自检更新（`version.json` 发布版本已升到 1.1.10，旧版 1.1.9 客户端可直接检查到并下载更新）。
+> **v1.1.10**（2026-12-20）：在 v1.1.9 重建版基础上修复：桌面版导出/下载无反应、状态栏提示不显示、HTTP 历史回填不带主机、串口未选端口无提示、场景菜单置灰无原因、轻提示停留过短；并开启在线自检更新（`version.json` 发布版本已升到 1.1.10，旧版 1.1.9 客户端可直接检查到并下载更新）。
 >
 > 2026-12-13 发布 v1.1.9 之后原工程源码丢失。本工程以**桌面安装版 v1.1.9 的实际行为**为基准重建，接口与界面均已对齐原版：
 > - 前端：直接使用找回的 **v1.1.9 原版前端构建产物**（`frontend/v1.1.9-dist/`，目录名沿用），经 `scripts/patch_frontend.py` 打上 A~H 八项最小补丁（选中即复制开关、HTTP 历史回填、串口提示、状态栏 hint、场景菜单说明、toast 时长、版本号字面量），界面、交互与原版一致

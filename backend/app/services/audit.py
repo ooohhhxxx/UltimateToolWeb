@@ -30,32 +30,41 @@ def set_readonly(flag: bool) -> bool:
 
 def log(proto: str, action: str, target: str = "", old_value: str = "", new_value: str = "",
         ok: bool = True, error: str = "", host: str = "") -> dict:
-    """追加一条审计日志并返回。"""
+    """追加一条审计日志并返回（就地修改+落盘，不再整表深拷贝）。"""
+    item: dict = {}
     with _lock:
-        rows = store.audit_logs()
-        next_id = 1
-        if rows:
-            try:
-                next_id = max(int(r.get("id") or 0) for r in rows) + 1
-            except Exception:
-                next_id = len(rows) + 1
-        item = {
-            "id": next_id,
-            "ts": time.time(),
-            "proto": str(proto or "system"),
-            "action": str(action or ""),
-            "target": str(target or "")[:1000],
-            "old_value": str(old_value or "")[:2000],
-            "new_value": str(new_value or "")[:2000],
-            "ok": 1 if ok else 0,
-            "error": str(error or "")[:2000],
-            "host": str(host or ""),
-        }
-        rows.append(item)
-        if len(rows) > MAX_LOGS:
-            rows = rows[-MAX_LOGS:]
-        store.save_audit_logs(rows)
-        return item
+        def _append(rows) -> None:
+            nonlocal item
+            if not isinstance(rows, list):
+                rows = []
+                return
+            last = rows[-1] if rows else None
+            next_id = 1
+            if isinstance(last, dict) and str(last.get("id", "")).isdigit():
+                next_id = int(last["id"]) + 1  # 追加有序，取末条 id 即可，O(1)
+            elif rows:
+                try:
+                    next_id = max(int(r.get("id") or 0) for r in rows if isinstance(r, dict)) + 1
+                except Exception:
+                    next_id = len(rows) + 1
+            item = {
+                "id": next_id,
+                "ts": time.time(),
+                "proto": str(proto or "system"),
+                "action": str(action or ""),
+                "target": str(target or "")[:1000],
+                "old_value": str(old_value or "")[:2000],
+                "new_value": str(new_value or "")[:2000],
+                "ok": 1 if ok else 0,
+                "error": str(error or "")[:2000],
+                "host": str(host or ""),
+            }
+            rows.append(item)
+            if len(rows) > MAX_LOGS:
+                del rows[: len(rows) - MAX_LOGS]
+
+        store.mutate_audit_logs(_append)
+    return item
 
 
 def _readonly_message(label: str) -> str:

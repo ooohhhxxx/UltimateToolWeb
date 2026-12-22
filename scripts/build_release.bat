@@ -2,6 +2,8 @@
 rem 一键构建：原版 v1.1.9 前端静态产物 -> 复制到 backend\static -> PyInstaller 打包 -> Inno Setup 安装包
 setlocal
 cd /d "%~dp0\.."
+rem 固定时间戳，尽量让同源码重复构建结果一致（PyInstaller 6 支持 SOURCE_DATE_EPOCH）
+set SOURCE_DATE_EPOCH=1767225600
 
 echo [1/4] 检查原版 v1.1.9 前端产物...
 if not exist frontend\v1.1.9-dist\index.html (
@@ -27,6 +29,9 @@ echo.
 echo [4/4] 生成安装包 Setup.exe...
 call "%~dp0build_installer.bat"
 if errorlevel 2 echo 已跳过安装包（未找到 Inno Setup 6 编译器）
+set PY=python
+if exist .venv\Scripts\python.exe set PY=.venv\Scripts\python.exe
+"%PY%" scripts\write_build_info.py
 
 echo.
 echo 构建完成：

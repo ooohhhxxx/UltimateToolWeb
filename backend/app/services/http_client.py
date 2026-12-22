@@ -57,11 +57,12 @@ def save_settings(body: dict) -> dict:
     form = (body or {}).get("form", body)
     if not isinstance(form, dict):
         raise ApiError("参数格式不正确")
-    data = store.http_data()
-    cur = dict(data.get("form") or {})
-    cur.update(form)
-    data["form"] = cur
-    store.save_http_data(data)
+    def _save(data: dict) -> None:
+        cur = dict(data.get("form") or {})
+        cur.update(form)
+        data["form"] = cur
+
+    store.mutate_http_data(_save)
     return {"ok": True}
 
 
@@ -165,14 +166,18 @@ def _friendly_error(exc: Exception) -> str:
 
 def _add_history(rec: dict) -> None:
     with _lock:
-        data = store.http_data()
-        rows = list(data.get("history") or [])
-        next_id = max([0] + [int(r.get("id") or 0) for r in rows if isinstance(r, dict)]) + 1
-        rec = {"id": next_id, **rec}
-        rows.append(rec)
-        data["history"] = rows[-MAX_HISTORY:]
+        def _append(data: dict) -> None:
+            rows = list(data.get("history") or [])
+            last = rows[-1] if rows else None
+            if isinstance(last, dict) and str(last.get("id", "")).isdigit():
+                next_id = int(last["id"]) + 1
+            else:
+                next_id = max([0] + [int(r.get("id") or 0) for r in rows if isinstance(r, dict)]) + 1
+            rows.append({"id": next_id, **rec})
+            data["history"] = rows[-MAX_HISTORY:]
+
         try:
-            store.save_http_data(data)
+            store.mutate_http_data(_append)
         except Exception:
             pass
 

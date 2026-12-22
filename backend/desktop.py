@@ -36,7 +36,12 @@ def _ensure_streams() -> None:
         return
     stream = None
     try:
-        data_dir = Path(os.environ.get("UTW_DATA_DIR") or (Path.home() / ".ultimatetoolweb"))
+        try:
+            from app.paths import data_dir as _app_data_dir
+            data_dir = _app_data_dir()
+        except Exception:
+            base = os.environ.get("APPDATA") or str(Path.home())
+            data_dir = Path(base) / "UltimateToolWeb"
         data_dir.mkdir(parents=True, exist_ok=True)
         stream = open(data_dir / "desktop.log", "a", encoding="utf-8", buffering=1)
     except Exception:

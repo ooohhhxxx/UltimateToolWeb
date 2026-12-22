@@ -448,9 +448,15 @@ class ScenarioManager:
         finally:
             with self._lock:
                 self._running = False
-                rows = store.scenario_runs()
-                rows.append(copy.deepcopy(run))
-                store.save_scenario_runs(rows[-MAX_RUNS_KEPT:])
+
+                def _append(rows) -> None:
+                    if not isinstance(rows, list):
+                        return
+                    rows.append(copy.deepcopy(run))
+                    if len(rows) > MAX_RUNS_KEPT:
+                        del rows[: len(rows) - MAX_RUNS_KEPT]
+
+                store.mutate_scenario_runs(_append)
 
     def _run_one(self, run_id: str, idx: int, step: dict, variables: dict, stop_evt: threading.Event,
                  scenario_id: str) -> dict:

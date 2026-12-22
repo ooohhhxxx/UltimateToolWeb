@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -25,12 +26,15 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.10/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.11/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
-DEFAULT_NOTES = "v1.1.10：修复桌面版导出/下载无反应；修复状态栏提示不显示；HTTP 历史回填带主机、串口未选端口有提示、场景菜单置灰说明原因。"
-DEFAULT_SIZE = 22292014
-DEFAULT_SHA256 = "a71ce4cd06f9d60fee37820b05d38428c4ada9e45add31648701f5ff30de5af7"
+DEFAULT_NOTES = "v1.1.11：连接记录密码改用 Windows DPAPI 加密存储（旧明文自动迁移）；检查更新并发探测更新源、超时更短；SFTP 下载改为线程池流式读取；存储与审计写入优化；后端路由按领域拆分。"
+# 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
+# 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。
+DEFAULT_SIZE = 0
+DEFAULT_SHA256 = ""
+CHECK_TIMEOUT = 5.0
 BUSY_STATES = ("checking", "downloading", "installing")
 
 
@@ -48,11 +52,11 @@ def _is_newer(latest: str, current: str) -> bool:
     return _ver_tuple(latest) > _ver_tuple(current)
 
 
-def _fetch_json(url: str, timeout: float = 8.0) -> dict:
-    """抓取 version.json；独立函数便于测试替换。"""
+def _fetch_json(url: str, timeout: float = CHECK_TIMEOUT) -> dict:
+    """抓取 version.json；独立函数便于测试替换。连接超时单独收紧，避免不可达源长时间卡住。"""
     import httpx
 
-    r = httpx.get(url, timeout=timeout, follow_redirects=True,
+    r = httpx.get(url, timeout=httpx.Timeout(timeout, connect=min(2.5, timeout)), follow_redirects=True,
                   headers={"User-Agent": "UltimateToolWeb-Updater", "Cache-Control": "no-cache"})
     r.raise_for_status()
     data = r.json()
@@ -147,14 +151,36 @@ class UpdateManager:
         return snap
 
     def _check_worker(self) -> None:
-        last_err = ""
-        for url in self.feeds():
+        """并发探测所有更新源，采用第一个成功返回的清单；全部失败才报错。"""
+        feeds = self.feeds()
+        if not feeds:
+            self._set(state="error", progress=0, message="检查更新失败：未配置更新源（可稍后重试）")
+            return
+        result: "queue.Queue" = queue.Queue()
+
+        def probe(url: str) -> None:
             try:
-                manifest = _fetch_json(url)
-                self._apply_manifest(manifest)
-                return
+                result.put(("ok", url, _fetch_json(url)))
             except Exception as e:  # noqa: BLE001
-                last_err = str(e) or e.__class__.__name__
+                result.put(("err", url, str(e) or e.__class__.__name__))
+
+        for url in feeds:
+            threading.Thread(target=probe, args=(url,), name="update-probe", daemon=True).start()
+        last_err = ""
+        for _ in feeds:
+            try:
+                kind, _url, payload = result.get(timeout=CHECK_TIMEOUT + 1.0)
+            except queue.Empty:
+                last_err = last_err or "请求超时"
+                break
+            if kind == "ok":
+                try:
+                    self._apply_manifest(payload)
+                    return
+                except Exception as e:  # noqa: BLE001
+                    last_err = str(e) or e.__class__.__name__
+            else:
+                last_err = payload
         self._set(state="error", progress=0,
                   message=f"检查更新失败：{last_err or '无法访问更新服务器'}（可稍后重试）")
 
