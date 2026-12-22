@@ -128,7 +128,7 @@ def fake_session(client):
 
 def test_health_and_settings_contract(client):
     r = client.get("/api/health").json()
-    assert r["ok"] is True and r["version"] == "1.1.12"
+    assert r["ok"] is True and r["version"] == "1.1.13"
     assert set(r) == {"ok", "version", "ssh_sessions", "modbus", "s7", "serial", "ws_dropped"}
 
     s = client.get("/api/settings").json()
@@ -166,7 +166,7 @@ def test_records_crud_redaction_and_import(client):
     assert len(listed) == 1 and "password" not in listed[0]
 
     exported = client.get("/api/records/export").json()
-    assert exported["app"] == "调试工具" and exported["version"] == "1.1.12"
+    assert exported["app"] == "调试工具" and exported["version"] == "1.1.13"
     assert "exported_at" in exported and "password" not in exported["records"][0]
 
     imp = client.post("/api/records/import", json={"records": [
@@ -307,7 +307,7 @@ def test_backup_export_import(client):
     client.post("/api/settings", json={"autoSftp": False, "serialHistory": ["AT"]})
     client.post("/api/records", json={"host": "10.0.0.9", "port": 22, "username": "u", "password": "p", "label": "PLC"})
     b = client.get("/api/backup/export").json()
-    assert b["app"] == "调试工具" and b["version"] == "1.1.12" and "exported_at" in b
+    assert b["app"] == "调试工具" and b["version"] == "1.1.13" and "exported_at" in b
     assert set(b) == {"app", "version", "exported_at", "settings", "records"}
     assert b["settings"]["autoSftp"] is False and "password" not in b["records"][0]
 

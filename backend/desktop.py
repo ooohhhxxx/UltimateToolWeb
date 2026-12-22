@@ -6,6 +6,9 @@
     python desktop.py --no-window     只启动服务并打印访问地址（浏览器打开）
     python desktop.py --port 8000     指定端口（默认随机空闲端口）
 
+环境变量：
+    UTW_WEBVIEW_DEBUG_PORT=9222       可选，开启 WebView2 远程调试端口（仅本机排障/自动化用）
+
 打包后（PyInstaller）由 exe 直接调用本入口，前端静态资源位于 _MEIPASS/static。
 """
 from __future__ import annotations
@@ -151,6 +154,14 @@ def main() -> int:
         webview.settings["ALLOW_DOWNLOADS"] = True
     except Exception:
         pass
+
+    # 可选：通过环境变量开启 WebView2 远程调试端口（默认关闭，仅本机排障/自动化测试时设置）
+    debug_port = (os.environ.get("UTW_WEBVIEW_DEBUG_PORT") or "").strip()
+    if debug_port.isdigit() and 0 < int(debug_port) < 65536:
+        try:
+            webview.settings["REMOTE_DEBUGGING_PORT"] = int(debug_port)
+        except Exception:
+            pass
 
     webview.create_window(APP_TITLE, url, width=1320, height=840, min_size=(980, 640))
     try:

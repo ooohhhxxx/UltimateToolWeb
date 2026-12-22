@@ -1,6 +1,8 @@
-# UltimateToolWeb — 调试工具（v1.1.12 性能优化版）
+# UltimateToolWeb — 调试工具（v1.1.13 SQLite 存储版）
 
-> **当前发布版本：v1.1.12**（2026-12-22，性能优化版：审计日志改为追加式 JSONL 存储——写入 70ms→2ms、日志页查询 400ms→1.4ms，旧 audit_logs.json 自动迁移并保留备份；清理入口文件冗余导入）。国内下载优先走 Gitee 镜像：`https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe`（程序默认更新源也已改为 Gitee 优先、GitHub Pages 备用）。
+> **当前发布版本：v1.1.13**（2026-12-22，SQLite 存储版：全部业务数据统一存入 `%APPDATA%/UltimateToolWeb/data.sqlite3`，写入不再整文件重写 + fsync（HTTP 历史 6.9ms→0.3ms、设置保存 7.0ms→0.8ms、审计写入 70.5ms→0.3ms、审计日志页查询 400ms→3.2ms）；旧 JSON/JSONL 数据首次启动自动导入并改名 `*.pre-sqlite.bak` 保留；桌面壳新增 `UTW_WEBVIEW_DEBUG_PORT` 环境变量用于 WebView2 远程调试）。国内下载优先走 Gitee 镜像：`https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe`（程序默认更新源也已改为 Gitee 优先、GitHub Pages 备用）。
+>
+> **v1.1.12**（2026-12-22）：审计日志改为追加式 JSONL 存储；清理入口冗余导入。
 >
 > **v1.1.11**（2026-12-22）：DPAPI 加密存储连接密码、检查更新并发探测、SFTP 下载线程池流式读取、存储写入优化、后端路由拆分。
 >

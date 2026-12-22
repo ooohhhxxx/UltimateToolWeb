@@ -357,16 +357,16 @@ class ScenarioManager:
             limit = max(1, min(int(limit or 30), MAX_RUNS_KEPT))
         except (TypeError, ValueError):
             limit = 30
-        rows = list(reversed(store.scenario_runs()))
+        rows = store.scenario_runs(limit=limit, newest_first=True)
         out = []
-        for r in rows[:limit]:
+        for r in rows:
             out.append({k: v for k, v in r.items() if k != "steps"})
         return {"runs": out}
 
     def run_detail(self, rid: str) -> dict:
-        for r in reversed(store.scenario_runs()):
-            if str(r.get("id")) == str(rid):
-                return dict(r)
+        r = store.scenario_run_get(rid)
+        if r is not None:
+            return r
         with self._lock:
             if self._run is not None and self._run.get("id") == rid:
                 return copy.deepcopy(self._run)
@@ -448,15 +448,10 @@ class ScenarioManager:
         finally:
             with self._lock:
                 self._running = False
-
-                def _append(rows) -> None:
-                    if not isinstance(rows, list):
-                        return
-                    rows.append(copy.deepcopy(run))
-                    if len(rows) > MAX_RUNS_KEPT:
-                        del rows[: len(rows) - MAX_RUNS_KEPT]
-
-                store.mutate_scenario_runs(_append)
+                try:
+                    store.append_scenario_run(run, MAX_RUNS_KEPT)
+                except Exception:
+                    pass
 
     def _run_one(self, run_id: str, idx: int, step: dict, variables: dict, stop_evt: threading.Event,
                  scenario_id: str) -> dict:

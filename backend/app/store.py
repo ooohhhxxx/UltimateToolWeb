@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
-"""JSON 文件存储：线程安全、原子写入（先写临时文件再 replace）。
+"""SQLite 存储层（v1.1.13 起）：所有业务数据统一存放在 ``%APPDATA%/UltimateToolWeb/data.sqlite3``。
 
-存储结构对齐 v1.1.9：
-- settings.json 保存设置（仅存覆盖项，读取时与默认值合并）；Modbus/S7 点位表、表单、显示模式都存设置里
-- records.json 连接记录（内部含密码，公开视图脱敏）
-- kb_custom.json 自定义知识库条目；http.json 保存 HTTP 表单与历史
-- scenarios.json / scenario_runs.json 场景与运行记录；audit_logs.jsonl 审计日志（追加式，兼容旧 audit_logs.json 自动迁移）
+- 设置（覆盖项）与 HTTP 表单存 kv 表
+- 连接记录 / 自定义知识库 / 场景 按行存（id + 顺序 + JSON），不再整文件重写
+- 审计日志 / HTTP 历史 / 场景运行记录为独立表，带索引与上限裁剪，写入与按条件查询都由 SQL 完成
+- 兼容 v1.1.12 及更早的 JSON / JSONL 文件：首次访问自动导入 SQLite，原文件改名 ``*.pre-sqlite.bak`` 保留
 """
 from __future__ import annotations
 
@@ -13,202 +12,16 @@ import copy
 import json
 import os
 import threading
+import time
 import uuid
 from typing import Any, Callable
 
+from . import db
 from .paths import data_dir
 
-
-class JsonStore:
-    def __init__(self, name: str, default: Any):
-        self.path = data_dir() / name
-        self._default = default
-        self._lock = threading.RLock()
-        self._data: Any = None
-        self._load()
-
-    def _load(self) -> None:
-        try:
-            self._data = json.loads(self.path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            self._data = copy.deepcopy(self._default)
-            if not self.path.exists():
-                self._flush()
-
-    def _flush(self) -> None:
-        tmp = self.path.with_name(f"{self.path.name}.{uuid.uuid4().hex[:8]}.tmp")
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(json.dumps(self._data, ensure_ascii=False, indent=2))
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.path)
-        except Exception:
-            try:
-                if tmp.exists():
-                    tmp.unlink()
-            except OSError:
-                pass
-            raise
-
-    def read(self) -> Any:
-        with self._lock:
-            return copy.deepcopy(self._data)
-
-    def write(self, value: Any) -> Any:
-        with self._lock:
-            self._data = copy.deepcopy(value)
-            self._flush()
-            return copy.deepcopy(self._data)
-
-    def mutate(self, fn: Callable[[Any], Any]) -> None:
-        """fn 就地修改数据（不额外深拷贝整份数据），持锁并落盘。"""
-        with self._lock:
-            fn(self._data)
-            self._flush()
-
-    def update(self, fn: Callable[[Any], Any]) -> Any:
-        """fn 就地修改数据，返回值忽略；整个过程持锁。"""
-        self.mutate(fn)
-        return self.read()
-
-
-
-class JsonlLogStore:
-    """追加式日志存储（JSONL，每行一条 JSON）：O(1) 追加，读取走内存快照。
-
-    - append: 直接向文件末尾追加一行并 fsync，不再每次重写整个 JSON 数组
-    - 文件行数超过 max_rows + slack 时整体压缩为最近 max_rows 条
-    - 兼容旧版 JSON 数组文件：首次启动导入并保留 *.pre-jsonl.bak 备份
-    """
-
-    def __init__(self, name: str, legacy_name: str, max_rows: int = 5000, slack: int = 300):
-        self.path = data_dir() / name
-        self.legacy_path = data_dir() / legacy_name
-        self._max = max_rows
-        self._slack = slack
-        self._lock = threading.RLock()
-        self._rows: list = []
-        self._file_rows = 0
-        self._last_id = 0
-        self._load()
-
-    def _load(self) -> None:
-        if self.path.exists():
-            rows: list = []
-            file_rows = 0
-            try:
-                for line in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    file_rows += 1
-                    try:
-                        obj = json.loads(line)
-                    except Exception:
-                        continue  # 容忍断电造成的半行
-                    if isinstance(obj, dict):
-                        rows.append(obj)
-            except OSError:
-                pass
-            self._file_rows = file_rows
-            self._rows = rows[-self._max:]
-            self._recalc_last_id()
-            if self._file_rows > len(self._rows):
-                self._compact()
-            return
-        rows = []
-        if self.legacy_path.exists():
-            try:
-                data = json.loads(self.legacy_path.read_text(encoding="utf-8-sig"))
-                if isinstance(data, list):
-                    rows = [r for r in data if isinstance(r, dict)]
-            except Exception:
-                rows = []
-            try:
-                os.replace(self.legacy_path, self.legacy_path.with_name(self.legacy_path.name + ".pre-jsonl.bak"))
-            except OSError:
-                pass
-        self._rows = rows[-self._max:]
-        self._recalc_last_id()
-        self._compact()
-
-    def _recalc_last_id(self) -> None:
-        last = 0
-        for r in self._rows:
-            try:
-                last = max(last, int(r.get("id") or 0))
-            except (TypeError, ValueError):
-                pass
-        self._last_id = last
-
-    def _compact(self) -> None:
-        tmp = self.path.with_name(f"{self.path.name}.{uuid.uuid4().hex[:8]}.tmp")
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                for r in self._rows:
-                    f.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.path)
-            self._file_rows = len(self._rows)
-        except Exception:
-            try:
-                if tmp.exists():
-                    tmp.unlink()
-            except OSError:
-                pass
-            raise
-
-    def next_id(self) -> int:
-        with self._lock:
-            self._last_id += 1
-            return self._last_id
-
-    def append(self, item: dict) -> None:
-        with self._lock:
-            self._rows.append(item)
-            if len(self._rows) > self._max:
-                del self._rows[: len(self._rows) - self._max]
-            line = json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n"
-            with open(self.path, "a", encoding="utf-8") as f:
-                f.write(line)
-                f.flush()
-                os.fsync(f.fileno())
-            self._file_rows += 1
-            if self._file_rows > self._max + self._slack:
-                self._compact()
-
-    def snapshot(self, fn: Callable[[list], Any]) -> Any:
-        """在锁内直接读内存列表（fn 不得修改列表）。"""
-        with self._lock:
-            return fn(self._rows)
-
-    def read(self) -> list:
-        with self._lock:
-            return copy.deepcopy(self._rows)
-
-    def replace(self, rows: list) -> list:
-        with self._lock:
-            self._rows = [copy.deepcopy(r) for r in (rows or []) if isinstance(r, dict)][-self._max:]
-            self._recalc_last_id()
-            self._compact()
-            return copy.deepcopy(self._rows)
-
-    def write(self, rows: list) -> list:
-        """与 JsonStore.write 同名的整表替换（兼容旧调用）。"""
-        return self.replace(rows)
-
-    def write(self, rows: list) -> list:
-        """与 JsonStore.write 同名的整表替换（兼容旧调用）。"""
-        return self.replace(rows)
-
-    def mutate(self, fn: Callable[[list], Any]) -> None:
-        with self._lock:
-            fn(self._rows)
-            del self._rows[: max(0, len(self._rows) - self._max)]
-            self._recalc_last_id()
-            self._compact()
+MAX_AUDIT_LOGS = 5000
+MAX_SCENARIO_RUNS = 100
+MAX_HTTP_HISTORY = 100
 
 
 # ---------- 默认设置（与 v1.1.9 完全一致） ----------
@@ -246,19 +59,201 @@ DEFAULT_SETTINGS: dict = {
     "darkTheme": False,
 }
 
-_settings = JsonStore("settings.json", {})
-_records = JsonStore("records.json", [])
-_kb_custom = JsonStore("kb_custom.json", [])
-_http = JsonStore("http.json", {"form": {}, "history": []})
-_scenarios = JsonStore("scenarios.json", [])
-_scenario_runs = JsonStore("scenario_runs.json", [])
-_audit_logs = JsonlLogStore("audit_logs.jsonl", "audit_logs.json", max_rows=5000)
+_KV_LOCK = threading.RLock()
+
+
+# ---------- 旧版文件迁移 ----------
+
+_LEGACY_BAK = ".pre-sqlite.bak"
+
+
+def _read_json_file(path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return default
+
+
+def _migrate_legacy(d: "db.Database") -> None:
+    """把旧版 JSON / JSONL 数据一次性导入 SQLite；原文件改名 ``*.pre-sqlite.bak`` 保留。"""
+    base = data_dir()
+    names = ("settings.json", "records.json", "kb_custom.json", "http.json",
+             "scenarios.json", "scenario_runs.json", "audit_logs.jsonl", "audit_logs.json")
+    if not any((base / n).exists() for n in names):
+        return
+
+    def rename(n: str) -> None:
+        try:
+            os.replace(base / n, base / (n + _LEGACY_BAK))
+        except OSError:
+            pass
+
+    # settings.json → kv('settings')
+    p = base / "settings.json"
+    if p.exists():
+        data = _read_json_file(p, None)
+        if isinstance(data, dict) and data:
+            with d.transaction() as cur:
+                cur.execute("INSERT OR IGNORE INTO kv(key, value) VALUES(?, ?)",
+                            ("settings", json.dumps(data, ensure_ascii=False)))
+        rename("settings.json")
+
+    # 记录类：records / kb_custom / scenarios
+    def import_docs(name: str, table: str) -> None:
+        pth = base / name
+        if not pth.exists():
+            return
+        data = _read_json_file(pth, None)
+        if isinstance(data, list):
+            rows = [r for r in data if isinstance(r, dict)]
+            with d.transaction() as cur:
+                cnt = cur.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"]
+                if cnt == 0 and rows:
+                    cur.executemany(
+                        f"INSERT OR REPLACE INTO {table}(id, seq, data) VALUES(?,?,?)",
+                        [(str(r.get("id") or f"legacy-{i}"), i, json.dumps(r, ensure_ascii=False))
+                         for i, r in enumerate(rows)],
+                    )
+        rename(name)
+
+    import_docs("records.json", "records")
+    import_docs("kb_custom.json", "kb_custom")
+    import_docs("scenarios.json", "scenarios")
+
+    # scenario_runs.json → scenario_runs
+    p = base / "scenario_runs.json"
+    if p.exists():
+        data = _read_json_file(p, None)
+        if isinstance(data, list):
+            rows = [r for r in data if isinstance(r, dict)]
+            with d.transaction() as cur:
+                cnt = cur.execute("SELECT COUNT(*) AS c FROM scenario_runs").fetchone()["c"]
+                if cnt == 0 and rows:
+                    for i, r in enumerate(rows):
+                        cur.execute(
+                            "INSERT OR IGNORE INTO scenario_runs(id, ts, data) VALUES(?,?,?)",
+                            (str(r.get("id") or f"legacy-{i}"), float(r.get("started") or time.time()),
+                             json.dumps(r, ensure_ascii=False)),
+                        )
+        rename("scenario_runs.json")
+
+    # http.json → kv('http_form') + http_history
+    p = base / "http.json"
+    if p.exists():
+        data = _read_json_file(p, None)
+        if isinstance(data, dict):
+            form = data.get("form")
+            with d.transaction() as cur:
+                if isinstance(form, dict) and form:
+                    cur.execute("INSERT OR IGNORE INTO kv(key, value) VALUES(?, ?)",
+                                ("http_form", json.dumps(form, ensure_ascii=False)))
+                hist = data.get("history")
+                if isinstance(hist, list):
+                    cnt = cur.execute("SELECT COUNT(*) AS c FROM http_history").fetchone()["c"]
+                    if cnt == 0:
+                        for h in hist:
+                            if not isinstance(h, dict):
+                                continue
+                            hid = h.get("id")
+                            payload = {k: v for k, v in h.items() if k != "id"}
+                            ts = float(payload.get("ts") or time.time())
+                            raw = json.dumps(payload, ensure_ascii=False)
+                            if isinstance(hid, int) and hid > 0:
+                                cur.execute("INSERT OR REPLACE INTO http_history(id, ts, data) VALUES(?,?,?)",
+                                            (hid, ts, raw))
+                            else:
+                                cur.execute("INSERT INTO http_history(ts, data) VALUES(?,?)", (ts, raw))
+        rename("http.json")
+
+    # audit_logs.jsonl（优先）/ audit_logs.json → audit_logs
+    aj = base / "audit_logs.jsonl"
+    ajj = base / "audit_logs.json"
+    if aj.exists() or ajj.exists():
+        rows: list[dict] = []
+        src = "audit_logs.jsonl" if aj.exists() else "audit_logs.json"
+        if aj.exists():
+            try:
+                for line in aj.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    if isinstance(obj, dict):
+                        rows.append(obj)
+            except OSError:
+                pass
+        else:
+            data = _read_json_file(ajj, [])
+            rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+        with d.transaction() as cur:
+            cnt = cur.execute("SELECT COUNT(*) AS c FROM audit_logs").fetchone()["c"]
+            if cnt == 0 and rows:
+                for r in rows:
+                    vals = (float(r.get("ts") or 0), str(r.get("proto") or ""), str(r.get("action") or ""),
+                            str(r.get("target") or ""), str(r.get("old_value") or ""), str(r.get("new_value") or ""),
+                            1 if r.get("ok") else 0, str(r.get("error") or ""), str(r.get("host") or ""))
+                    rid = r.get("id")
+                    if isinstance(rid, int) and rid > 0:
+                        cur.execute("INSERT OR REPLACE INTO audit_logs(id, ts, proto, action, target, old_value, "
+                                    "new_value, ok, error, host) VALUES(?,?,?,?,?,?,?,?,?,?)", (rid,) + vals)
+                    else:
+                        cur.execute("INSERT INTO audit_logs(ts, proto, action, target, old_value, new_value, ok, error, host) "
+                                    "VALUES(?,?,?,?,?,?,?,?,?)", vals)
+            cur.execute("DELETE FROM audit_logs WHERE id <= (SELECT COALESCE(MAX(id),0) FROM audit_logs) - ?",
+                        (MAX_AUDIT_LOGS,))
+        rename(src)
+        if ajj.exists():
+            rename("audit_logs.json")
+
+
+def _get_db() -> "db.Database":
+    d = db.database()
+    if not d.migrated:
+        d.migrated = True
+        try:
+            _migrate_legacy(d)
+        except Exception:
+            # 迁移出现异常也不阻塞启动；原文件保留未改名，可下次排查
+            pass
+    return d
+
+
+def reset_all_for_tests() -> None:
+    """测试辅助：按当前 UTW_DATA_DIR 重建数据库连接并执行旧数据迁移。"""
+    db.reset()
+    _get_db()
+
+
+# ---------- KV：设置 / HTTP 表单 ----------
+
+def _kv_get(key: str, default: Any) -> Any:
+    d = _get_db()
+    with d.cursor() as cur:
+        row = cur.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return copy.deepcopy(default)
+    try:
+        return json.loads(row["value"])
+    except Exception:
+        return copy.deepcopy(default)
+
+
+def _kv_set(key: str, value: Any) -> None:
+    d = _get_db()
+    with d.cursor() as cur:
+        cur.execute(
+            "INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, json.dumps(value, ensure_ascii=False)),
+        )
 
 
 def settings() -> dict:
     """默认设置 + 已保存覆盖项（支持前端自行追加的 serialForm/serialHistory/sshSnippets 等键）。"""
     d = copy.deepcopy(DEFAULT_SETTINGS)
-    stored = _settings.read() or {}  # read() 已返回独立副本，无需再逐项深拷贝
+    stored = _kv_get("settings", {})
     if isinstance(stored, dict):
         for k, v in stored.items():
             d[k] = v
@@ -266,100 +261,369 @@ def settings() -> dict:
 
 
 def save_settings(patch: dict) -> dict:
-    """合并写入设置：允许任意自定义键。"""
-    def _upd(d):
+    """合并写入设置：只更新一行 JSON，不再重写整个文件。"""
+    with _KV_LOCK:
+        cur = _kv_get("settings", {})
+        if not isinstance(cur, dict):
+            cur = {}
         for k, v in (patch or {}).items():
             if isinstance(k, str) and k not in ("ok", "error"):
-                d[k] = v
-    _settings.update(_upd)
+                cur[k] = v
+        _kv_set("settings", cur)
     return settings()
 
 
+def http_form() -> dict:
+    d = _kv_get("http_form", {})
+    return d if isinstance(d, dict) else {}
+
+
+def save_http_form(patch: dict) -> dict:
+    with _KV_LOCK:
+        cur = dict(http_form())
+        for k, v in (patch or {}).items():
+            cur[str(k)] = v
+        _kv_set("http_form", cur)
+    return cur
+
+
+# ---------- 记录类（按行存 JSON） ----------
+
+def _list_docs(table: str) -> list:
+    d = _get_db()
+    with d.cursor() as cur:
+        rows = cur.execute(f"SELECT data FROM {table} ORDER BY seq ASC").fetchall()
+    out: list = []
+    for r in rows:
+        try:
+            obj = json.loads(r["data"])
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def _replace_docs(table: str, rows: list) -> list:
+    clean = [r for r in (rows or []) if isinstance(r, dict)]
+    d = _get_db()
+    with d.transaction() as cur:
+        cur.execute(f"DELETE FROM {table}")
+        cur.executemany(
+            f"INSERT OR REPLACE INTO {table}(id, seq, data) VALUES(?,?,?)",
+            [(str(r.get("id") or f"row-{i}-{uuid.uuid4().hex[:8]}"), i, json.dumps(r, ensure_ascii=False))
+             for i, r in enumerate(clean)],
+        )
+    return copy.deepcopy(clean)
+
+
 def records() -> list:
-    return _records.read() or []
+    return _list_docs("records")
 
 
 def save_records(rows: list) -> list:
-    return _records.write(rows)
+    return _replace_docs("records", rows)
 
 
 def kb_custom() -> list:
-    return _kb_custom.read() or []
+    return _list_docs("kb_custom")
 
 
 def save_kb_custom(rows: list) -> list:
-    return _kb_custom.write(rows)
-
-
-def http_data() -> dict:
-    d = _http.read() or {}
-    if not isinstance(d, dict):
-        d = {}
-    d.setdefault("form", {})
-    d.setdefault("history", [])
-    return d
-
-
-def save_http_data(data: dict) -> dict:
-    return _http.write(data)
+    return _replace_docs("kb_custom", rows)
 
 
 def scenarios() -> list:
-    return _scenarios.read() or []
+    return _list_docs("scenarios")
 
 
 def save_scenarios(rows: list) -> list:
-    return _scenarios.write(rows)
+    return _replace_docs("scenarios", rows)
 
 
-def scenario_runs() -> list:
-    return _scenario_runs.read() or []
+# ---------- HTTP 历史（独立表） ----------
+
+def http_history_add(rec: dict, max_rows: int = MAX_HTTP_HISTORY) -> dict:
+    payload = {k: v for k, v in (rec or {}).items() if k != "id"}
+    ts = float(payload.get("ts") or time.time())
+    d = _get_db()
+    with d.transaction() as cur:
+        cur.execute("INSERT INTO http_history(ts, data) VALUES(?, ?)",
+                    (ts, json.dumps(payload, ensure_ascii=False)))
+        hid = int(cur.lastrowid)
+        cur.execute("DELETE FROM http_history WHERE id <= (SELECT COALESCE(MAX(id),0) FROM http_history) - ?",
+                    (max_rows,))
+    return {"id": hid, **payload}
+
+
+def http_history_rows(limit: int | None = None) -> list:
+    """返回历史详情，最新在前。"""
+    d = _get_db()
+    sql = "SELECT id, data FROM http_history ORDER BY id DESC"
+    args: tuple = ()
+    if limit is not None:
+        sql += " LIMIT ?"
+        args = (int(limit),)
+    with d.cursor() as cur:
+        rows = cur.execute(sql, args).fetchall()
+    out = []
+    for r in rows:
+        try:
+            obj = json.loads(r["data"])
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            out.append({"id": int(r["id"]), **obj})
+    return out
+
+
+def http_history_get(hid: int) -> dict | None:
+    d = _get_db()
+    with d.cursor() as cur:
+        row = cur.execute("SELECT id, data FROM http_history WHERE id = ?", (int(hid),)).fetchone()
+    if row is None:
+        return None
+    try:
+        obj = json.loads(row["data"])
+    except Exception:
+        return None
+    return {"id": int(row["id"]), **obj} if isinstance(obj, dict) else None
+
+
+def http_history_clear() -> None:
+    d = _get_db()
+    with d.cursor() as cur:
+        cur.execute("DELETE FROM http_history")
+
+
+# ---------- 场景运行记录（独立表） ----------
+
+def append_scenario_run(run: dict, max_keep: int = MAX_SCENARIO_RUNS) -> None:
+    rid = str(run.get("id") or uuid.uuid4().hex)
+    ts = float(run.get("started") or time.time())
+    d = _get_db()
+    with d.transaction() as cur:
+        cur.execute("INSERT OR REPLACE INTO scenario_runs(id, ts, data) VALUES(?,?,?)",
+                    (rid, ts, json.dumps(run, ensure_ascii=False)))
+        cur.execute("DELETE FROM scenario_runs WHERE seq <= (SELECT COALESCE(MAX(seq),0) FROM scenario_runs) - ?",
+                    (max_keep,))
+
+
+def scenario_runs(limit: int | None = None, newest_first: bool = False) -> list:
+    d = _get_db()
+    if newest_first:
+        sql = "SELECT data FROM scenario_runs ORDER BY seq DESC"
+    else:
+        sql = "SELECT data FROM scenario_runs ORDER BY seq ASC"
+    args: tuple = ()
+    if limit is not None:
+        sql += " LIMIT ?"
+        args = (int(limit),)
+    with d.cursor() as cur:
+        rows = cur.execute(sql, args).fetchall()
+    out = []
+    for r in rows:
+        try:
+            obj = json.loads(r["data"])
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def scenario_run_get(rid: str) -> dict | None:
+    d = _get_db()
+    with d.cursor() as cur:
+        row = cur.execute("SELECT data FROM scenario_runs WHERE id = ?", (str(rid),)).fetchone()
+    if row is None:
+        return None
+    try:
+        obj = json.loads(row["data"])
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) else None
 
 
 def save_scenario_runs(rows: list) -> list:
-    return _scenario_runs.write(rows)
-
-
-def audit_logs() -> list:
-    return _audit_logs.read() or []
-
-
-def save_audit_logs(rows: list) -> list:
-    return _audit_logs.write(rows)
-
-
-def mutate_audit_logs(fn: Callable[[list], Any]) -> None:
-    """就地修改审计日志并重写压缩文件（低频，兼容旧调用）。"""
-    _audit_logs.mutate(fn)
-
-
-def audit_next_id() -> int:
-    return _audit_logs.next_id()
-
-
-def append_audit(item: dict) -> None:
-    _audit_logs.append(item)
-
-
-def audit_snapshot(fn: Callable[[list], Any]) -> Any:
-    return _audit_logs.snapshot(fn)
-
-
-def mutate_http_data(fn: Callable[[dict], Any]) -> None:
-    _http.mutate(fn)
+    clean = [r for r in (rows or []) if isinstance(r, dict)]
+    d = _get_db()
+    with d.transaction() as cur:
+        cur.execute("DELETE FROM scenario_runs")
+        for i, r in enumerate(clean):
+            cur.execute("INSERT OR REPLACE INTO scenario_runs(id, ts, data) VALUES(?,?,?)",
+                        (str(r.get("id") or f"legacy-{i}"), float(r.get("started") or 0),
+                         json.dumps(r, ensure_ascii=False)))
+    return copy.deepcopy(clean)
 
 
 def mutate_scenario_runs(fn: Callable[[list], Any]) -> None:
-    _scenario_runs.mutate(fn)
+    """兼容旧接口：整表读出→fn 就地修改→整表写回（运行完成写一条时请用 append_scenario_run）。"""
+    rows = scenario_runs()
+    fn(rows)
+    save_scenario_runs(rows)
 
 
-def reset_all_for_tests() -> None:
-    """测试辅助：重置内存缓存路径（通常在更换 UTW_DATA_DIR 后调用）。"""
-    global _settings, _records, _kb_custom, _http, _scenarios, _scenario_runs, _audit_logs
-    _settings = JsonStore("settings.json", {})
-    _records = JsonStore("records.json", [])
-    _kb_custom = JsonStore("kb_custom.json", [])
-    _http = JsonStore("http.json", {"form": {}, "history": []})
-    _scenarios = JsonStore("scenarios.json", [])
-    _scenario_runs = JsonStore("scenario_runs.json", [])
-    _audit_logs = JsonlLogStore("audit_logs.jsonl", "audit_logs.json", max_rows=5000)
+# ---------- 审计日志（独立表 + 索引） ----------
+
+_AUDIT_COLS = "id, ts, proto, action, target, old_value, new_value, ok, error, host"
+
+
+def _audit_dict(r) -> dict:
+    return {
+        "id": int(r["id"]), "ts": r["ts"], "proto": r["proto"], "action": r["action"],
+        "target": r["target"], "old_value": r["old_value"], "new_value": r["new_value"],
+        "ok": int(r["ok"]), "error": r["error"], "host": r["host"],
+    }
+
+
+def _audit_trim(cur, limit: int = MAX_AUDIT_LOGS) -> None:
+    cur.execute("DELETE FROM audit_logs WHERE id <= (SELECT COALESCE(MAX(id),0) FROM audit_logs) - ?", (limit,))
+
+
+def append_audit(item: dict) -> dict:
+    """插入一条审计日志（SQLite 单条 INSERT），回填自增 id；每 100 条裁剪一次上限。"""
+    d = _get_db()
+    with d.cursor() as cur:
+        cur.execute(
+            "INSERT INTO audit_logs(ts, proto, action, target, old_value, new_value, ok, error, host) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (float(item.get("ts") or time.time()), str(item.get("proto") or ""), str(item.get("action") or ""),
+             str(item.get("target") or ""), str(item.get("old_value") or ""), str(item.get("new_value") or ""),
+             1 if item.get("ok") else 0, str(item.get("error") or ""), str(item.get("host") or "")),
+        )
+        item["id"] = int(cur.lastrowid)
+        if item["id"] % 100 == 0:
+            _audit_trim(cur)
+    return item
+
+
+def audit_logs() -> list:
+    """全部审计日志（按 id 升序）；仅用于导出/兼容调用，日志页请用 audit_dashboard。"""
+    d = _get_db()
+    with d.cursor() as cur:
+        rows = cur.execute(f"SELECT {_AUDIT_COLS} FROM audit_logs ORDER BY id ASC").fetchall()
+    return [_audit_dict(r) for r in rows]
+
+
+def save_audit_logs(rows: list) -> list:
+    clean = [r for r in (rows or []) if isinstance(r, dict)]
+    d = _get_db()
+    with d.transaction() as cur:
+        cur.execute("DELETE FROM audit_logs")
+        for r in clean:
+            vals = (float(r.get("ts") or 0), str(r.get("proto") or ""), str(r.get("action") or ""),
+                    str(r.get("target") or ""), str(r.get("old_value") or ""), str(r.get("new_value") or ""),
+                    1 if r.get("ok") else 0, str(r.get("error") or ""), str(r.get("host") or ""))
+            rid = r.get("id")
+            if isinstance(rid, int) and rid > 0:
+                cur.execute(f"INSERT OR REPLACE INTO audit_logs({_AUDIT_COLS}) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (rid,) + vals)
+            else:
+                cur.execute("INSERT INTO audit_logs(ts, proto, action, target, old_value, new_value, ok, error, host) "
+                            "VALUES(?,?,?,?,?,?,?,?,?)", vals)
+        _audit_trim(cur)
+    return audit_logs()
+
+
+def mutate_audit_logs(fn: Callable[[list], Any]) -> None:
+    rows = audit_logs()
+    fn(rows)
+    save_audit_logs(rows)
+
+
+def _like_escape(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _audit_where(proto: str, host: str, only_failed: bool, minutes: int, keyword: str) -> tuple[str, list]:
+    clauses: list[str] = []
+    args: list = []
+    p = str(proto or "").strip().lower()
+    if p:
+        clauses.append("lower(proto) = ?")
+        args.append(p)
+    h = str(host or "").strip()
+    if h:
+        clauses.append("host LIKE ? ESCAPE '\\'")
+        args.append("%" + _like_escape(h) + "%")
+    if only_failed:
+        clauses.append("ok = 0")
+    if minutes and int(minutes) > 0:
+        clauses.append("ts >= ?")
+        args.append(time.time() - int(minutes) * 60)
+    kw = str(keyword or "").strip().lower()
+    if kw:
+        # 与旧版一致：关键词不匹配 action 字段
+        clauses.append(
+            "instr(lower(COALESCE(proto,'') || ' ' || COALESCE(target,'') || ' ' || COALESCE(old_value,'') || ' ' || "
+            "COALESCE(new_value,'') || ' ' || COALESCE(error,'') || ' ' || COALESCE(host,'')), ?) > 0"
+        )
+        args.append(kw)
+    return (" WHERE " + " AND ".join(clauses)) if clauses else "", args
+
+
+def _clamp_limit(limit, default: int = 300) -> int:
+    try:
+        return max(1, min(int(limit or default), 5000))
+    except (TypeError, ValueError):
+        return default
+
+
+def audit_query(limit: int = 300, proto: str = "", host: str = "", only_failed: bool = False,
+                minutes: int = 0, keyword: str = "") -> list:
+    where, args = _audit_where(proto, host, only_failed, minutes, keyword)
+    lim = _clamp_limit(limit)
+    d = _get_db()
+    with d.cursor() as cur:
+        rows = cur.execute(f"SELECT {_AUDIT_COLS} FROM audit_logs{where} ORDER BY id DESC LIMIT ?",
+                           args + [lim]).fetchall()
+    return [_audit_dict(r) for r in rows]
+
+
+def audit_dashboard(limit: int = 300, proto: str = "", host: str = "", only_failed: bool = False,
+                    minutes: int = 0, keyword: str = "") -> dict:
+    """日志页一次请求的数据：日志（过滤+分页）、统计、主机列表，全部走 SQL。"""
+    where, args = _audit_where(proto, host, only_failed, minutes, keyword)
+    lim = _clamp_limit(limit)
+    t = time.localtime()
+    today_start = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    d = _get_db()
+    with d.cursor() as cur:
+        logs = [_audit_dict(r) for r in cur.execute(
+            f"SELECT {_AUDIT_COLS} FROM audit_logs{where} ORDER BY id DESC LIMIT ?", args + [lim]).fetchall()]
+        st = cur.execute(
+            "SELECT COUNT(*) AS total, "
+            "COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0) AS failed, "
+            "COALESCE(SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END), 0) AS today FROM audit_logs",
+            (today_start,),
+        ).fetchone()
+        hosts = [r["host"] for r in cur.execute(
+            "SELECT host, MAX(id) AS mx FROM audit_logs WHERE host <> '' GROUP BY host ORDER BY mx DESC").fetchall()]
+    return {
+        "logs": logs,
+        "stats": {"total": int(st["total"]), "today": int(st["today"]), "failed": int(st["failed"])},
+        "hosts": hosts,
+    }
+
+
+def audit_stats() -> dict:
+    t = time.localtime()
+    today_start = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    d = _get_db()
+    with d.cursor() as cur:
+        st = cur.execute(
+            "SELECT COUNT(*) AS total, "
+            "COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0) AS failed, "
+            "COALESCE(SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END), 0) AS today FROM audit_logs",
+            (today_start,),
+        ).fetchone()
+    return {"total": int(st["total"]), "today": int(st["today"]), "failed": int(st["failed"])}
+
+
+def audit_hosts() -> list:
+    d = _get_db()
+    with d.cursor() as cur:
+        rows = cur.execute(
+            "SELECT host, MAX(id) AS mx FROM audit_logs WHERE host <> '' GROUP BY host ORDER BY mx DESC").fetchall()
+    return [r["host"] for r in rows]

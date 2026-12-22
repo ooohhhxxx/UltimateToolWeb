@@ -50,24 +50,16 @@ def get_templates() -> dict:
 
 
 def get_settings() -> dict:
-    return {"form": store.http_data().get("form") or {}}
+    return {"form": store.http_form()}
 
 
 def save_settings(body: dict) -> dict:
     form = (body or {}).get("form", body)
     if not isinstance(form, dict):
         raise ApiError("参数格式不正确")
-    def _save(data: dict) -> None:
-        cur = dict(data.get("form") or {})
-        cur.update(form)
-        data["form"] = cur
-
-    store.mutate_http_data(_save)
+    # 只更新 SQLite kv 里一行小 JSON，不再重写整个数据文件
+    store.save_http_form(form)
     return {"ok": True}
-
-
-def _history_rows() -> list:
-    return store.http_data().get("history") or []
 
 
 def _summary(h: dict) -> dict:
@@ -83,7 +75,7 @@ def history(limit: int = 30) -> dict:
         limit = max(1, min(int(limit or 30), MAX_HISTORY))
     except (TypeError, ValueError):
         limit = 30
-    items = [_summary(h) for h in reversed(_history_rows())][:limit]
+    items = [_summary(h) for h in store.http_history_rows(limit)]
     return {"items": items}
 
 
@@ -92,16 +84,14 @@ def history_detail(hid) -> dict:
         want = int(hid)
     except (TypeError, ValueError):
         raise ApiError("历史记录不存在", 404) from None
-    for h in _history_rows():
-        if int(h.get("id") or 0) == want:
-            return dict(h)
-    raise ApiError("历史记录不存在", 404)
+    h = store.http_history_get(want)
+    if h is None:
+        raise ApiError("历史记录不存在", 404)
+    return h
 
 
 def clear_history() -> dict:
-    data = store.http_data()
-    data["history"] = []
-    store.save_http_data(data)
+    store.http_history_clear()
     return {"ok": True}
 
 
@@ -166,18 +156,8 @@ def _friendly_error(exc: Exception) -> str:
 
 def _add_history(rec: dict) -> None:
     with _lock:
-        def _append(data: dict) -> None:
-            rows = list(data.get("history") or [])
-            last = rows[-1] if rows else None
-            if isinstance(last, dict) and str(last.get("id", "")).isdigit():
-                next_id = int(last["id"]) + 1
-            else:
-                next_id = max([0] + [int(r.get("id") or 0) for r in rows if isinstance(r, dict)]) + 1
-            rows.append({"id": next_id, **rec})
-            data["history"] = rows[-MAX_HISTORY:]
-
         try:
-            store.mutate_http_data(_append)
+            store.http_history_add(rec, MAX_HISTORY)
         except Exception:
             pass
 
