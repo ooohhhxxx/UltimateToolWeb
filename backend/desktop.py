@@ -8,6 +8,8 @@
 
 环境变量：
     UTW_WEBVIEW_DEBUG_PORT=9222       可选，开启 WebView2 远程调试端口（仅本机排障/自动化用）
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS  可选，透传给 WebView2 的浏览器参数
+（检测到运行在受限沙箱环境时自动追加 --no-sandbox，避免 WebView2 白屏；普通桌面不启用）
 
 打包后（PyInstaller）由 exe 直接调用本入口，前端静态资源位于 _MEIPASS/static。
 """
@@ -72,6 +74,21 @@ def _icon_path() -> str | None:
         if p.is_file():
             return str(p)
     return None
+
+
+_SANDBOX_ENV_MARKERS = ("SANDBOX_SESSION_VFS_ENABLED", "SANDBOX_CENTER_IPC_ADDRESS", "LSBOX_SHMEM_NAME")
+
+
+def _apply_sandbox_workaround() -> bool:
+    """受限沙箱/虚拟化环境（如自动化会话的命令沙箱）里，WebView2 的 Chromium 沙箱子进程无法创建，
+    表现为窗口空白且导航挂起。此时自动追加 --no-sandbox；普通桌面环境不设置（保持沙箱开启）。
+    如用户已显式设置 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS，仅在其后补充缺省的 --no-sandbox。"""
+    if not any(os.environ.get(k) for k in _SANDBOX_ENV_MARKERS):
+        return False
+    cur = (os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") or "").strip()
+    if "--no-sandbox" not in cur.split():
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (cur + " --no-sandbox").strip()
+    return True
 
 
 def _free_port() -> int:
@@ -162,6 +179,12 @@ def main() -> int:
             webview.settings["REMOTE_DEBUGGING_PORT"] = int(debug_port)
         except Exception:
             pass
+
+    # 受限沙箱环境自动禁用 Chromium 沙箱，避免 WebView2 白屏（普通桌面不触发）
+    try:
+        _apply_sandbox_workaround()
+    except Exception:
+        pass
 
     webview.create_window(APP_TITLE, url, width=1320, height=840, min_size=(980, 640))
     try:

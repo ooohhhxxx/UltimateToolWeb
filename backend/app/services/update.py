@@ -26,15 +26,15 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.13/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.14/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
-DEFAULT_NOTES = "v1.1.13：数据统一迁移到 SQLite（设置/连接记录/知识库/场景/HTTP 历史/运行记录/审计日志），写入不再整文件重写（HTTP 历史 6.9ms→0.3ms、设置保存 7.0ms→0.8ms、审计写入 70.5ms→0.3ms），旧 JSON/JSONL 自动导入并保留备份；桌面壳支持 UTW_WEBVIEW_DEBUG_PORT 远程调试。"
+DEFAULT_NOTES = "v1.1.14：放宽检查更新超时（读超时 5s→12s，弱网/Gitee 慢时不再误报超时失败）；受限沙箱环境下桌面壳自动追加 --no-sandbox，修复 WebView2 白屏。"
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。
 DEFAULT_SIZE = 0
 DEFAULT_SHA256 = ""
-CHECK_TIMEOUT = 5.0
+CHECK_TIMEOUT = 12.0
 BUSY_STATES = ("checking", "downloading", "installing")
 
 
