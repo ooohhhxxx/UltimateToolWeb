@@ -32,13 +32,12 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.16/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.17/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.16：修复 SSH 执行命令超时未生效；HTTP 调试大响应流式截断不占内存；"
-    "窗口置顶/记住位置大小设置真正生效，移除未实现的托盘选项；日志保留天数生效；"
-    "备份补齐 HTTP 表单；SFTP 文本读取上限、打包/上传流式处理、删除根目录与文件名安全校验；部分细节优化。"
+    "v1.1.17：实现真正的系统托盘：关闭窗口可最小化到托盘（单击托盘图标恢复，右键菜单显示主窗口/退出程序），"
+    "重复启动时自动唤醒托盘中的已有窗口；设置页恢复「最小化到托盘」关闭选项。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。

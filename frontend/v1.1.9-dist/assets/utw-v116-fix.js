@@ -1,6 +1,6 @@
 /* v1.1.16 前端补充（只操作 DOM / 不改打包产物）：
  * 1) 设置页日志说明与 v1.1.15 起的 2MB 轮转 / 启动清理 实际行为对齐
- * 2) 关闭窗口行为移除未实现的「最小化到托盘」选项（当前桌面壳关闭即退出并完成数据清理）
+ * 2) 关闭窗口行为说明与 v1.1.17 起的真实系统托盘实现对齐（保留「最小化到托盘」选项）
  */
 (function () {
   function fixRows() {
@@ -24,24 +24,20 @@
       } else if (label === "关闭窗口时") {
         var sel = row.querySelector("select");
         if (!sel) continue;
+        // 保留「直接退出 / 最小化到托盘」两个选项（v1.1.17 已实现真实系统托盘）
+        var hasTray = false;
         var opts = sel.querySelectorAll("option");
-        for (var j = opts.length - 1; j >= 0; j--) {
-          if (opts[j].textContent.trim() === "最小化到托盘") {
-            opts[j].parentNode.removeChild(opts[j]);
-          }
+        for (var j = 0; j < opts.length; j++) {
+          if (opts[j].textContent.trim() === "最小化到托盘") hasTray = true;
         }
-        if (sel.getAttribute("data-utw-v116") !== "1") {
-          sel.setAttribute("data-utw-v116", "1");
-          if (!sel.value || sel.value === "最小化到托盘") {
-            sel.value = "直接退出";
-            try {
-              sel.dispatchEvent(new Event("change", { bubbles: true }));
-            } catch (e) {}
-          }
+        if (!hasTray) {
+          var opt = document.createElement("option");
+          opt.textContent = "最小化到托盘";
+          sel.appendChild(opt);
         }
-        if (desc && desc.getAttribute("data-utw-v116") !== "1") {
-          desc.textContent = "点 ✕ 后直接退出并完成数据清理";
-          desc.setAttribute("data-utw-v116", "1");
+        if (desc && desc.getAttribute("data-utw-v117") !== "1") {
+          desc.textContent = "点 ✕ 后隐藏到系统托盘，单击托盘图标恢复，右键可退出";
+          desc.setAttribute("data-utw-v117", "1");
         }
       }
     }

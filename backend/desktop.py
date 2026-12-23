@@ -204,6 +204,45 @@ def _set_window_topmost(hwnd: int, flag: bool) -> bool:
         return False
 
 
+_MINIMIZE_TO_TRAY = "最小化到托盘"
+
+
+def _hide_window(hwnd: int) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        return bool(user32.ShowWindow(ctypes.c_void_p(int(hwnd)), 0))  # SW_HIDE
+    except Exception:
+        return False
+
+
+def _post_close(hwnd: int) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW.restype = wintypes.BOOL
+        return bool(user32.PostMessageW(ctypes.c_void_p(int(hwnd)), 0x0010, 0, 0))  # WM_CLOSE
+    except Exception:
+        return False
+
+
+def _should_minimize_to_tray(settings: dict) -> bool:
+    """窗口关闭时是否改为隐藏到系统托盘（v1.1.17）。"""
+    try:
+        return str((settings or {}).get("closeAction") or "").strip() == _MINIMIZE_TO_TRAY
+    except Exception:
+        return False
+
+
 def _startup_settings() -> dict:
     try:
         from app import store
@@ -398,12 +437,22 @@ def _acquire_single_instance(wait_seconds: float = 5.0):
             return True, None
         _close_handle(handle)
         hwnd = _find_app_window()
+        if not hwnd:
+            # 已有实例可能隐藏到系统托盘：广播唤醒消息让它恢复窗口并移除托盘图标
+            try:
+                from app import tray as tray_mod
+                tray_mod.broadcast_restore()
+            except Exception:
+                pass
+            if time.time() < deadline:
+                time.sleep(0.2)
+            hwnd = _find_app_window()
         if hwnd:
             _focus_window(hwnd)
             return False, None
         if time.time() >= deadline:
             return False, None
-        time.sleep(0.25)
+        time.sleep(0.15)
 
 
 # ---------------- WebView2 沙箱兼容 ----------------
@@ -576,6 +625,7 @@ def main() -> int:
         pass
 
     window = None
+    tray_ctl: dict = {"tray": None, "exiting": False}
     try:
         # 窗口设置（v1.1.16）：窗口置顶立即生效，位置/大小在关闭时保存、下次启动恢复
         settings = _startup_settings()
@@ -619,16 +669,74 @@ def main() -> int:
                 wstate["timer"] = timer
                 timer.start()
 
-        def _on_closing(*_args):
-            g = wstate.get("geom")
-            if not g:
+        def _show_main_window():
+            """从托盘恢复主窗口（托盘线程调用）。"""
+            hwnd = wstate.get("hwnd") or _find_own_window() or _find_app_window()
+            if not hwnd:
+                return
+            wstate["hwnd"] = hwnd
+            _focus_window(hwnd)
+            if wstate.get("top"):
+                _set_window_topmost(hwnd, True)
+
+        def _tray_exit():
+            """托盘菜单「退出程序」（托盘线程调用）。"""
+            tray_ctl["exiting"] = True
+            hwnd = wstate.get("hwnd") or _find_own_window() or _find_app_window()
+            t = tray_ctl.get("tray")
+            if t is not None:
+                try:
+                    t.stop()
+                except Exception:
+                    pass
+            if hwnd and _post_close(hwnd):
                 return
             try:
+                if window is not None:
+                    window.destroy()
+            except Exception:
+                log.warning("从托盘退出失败", exc_info=True)
+
+        def _on_closing(*_args):
+            hwnd = wstate.get("hwnd") or _find_own_window() or _find_app_window()
+            if hwnd:
+                wstate["hwnd"] = hwnd
+            g = wstate.get("geom") or (_get_window_geom(hwnd) if hwnd else None)
+            if g:
+                try:
+                    from app import store
+                    if bool(store.settings().get("rememberWindow", True)):
+                        _write_geometry_file(g)
+                except Exception:
+                    pass
+            if tray_ctl.get("exiting"):
+                return None
+            action = "直接退出"
+            try:
                 from app import store
-                if bool(store.settings().get("rememberWindow", True)):
-                    _write_geometry_file(g)
+                action = str(store.settings().get("closeAction") or "直接退出")
             except Exception:
                 pass
+            if not hwnd or not _should_minimize_to_tray({"closeAction": action}):
+                return None
+            try:
+                from app import tray as tray_mod
+                t = tray_ctl.get("tray")
+                if t is None:
+                    t = tray_mod.get_tray(APP_TITLE, _icon_path())
+                    if not t.start(_show_main_window, _tray_exit):
+                        log.warning("托盘初始化失败，改为直接退出")
+                        return None
+                    tray_ctl["tray"] = t
+                if not t.show_icon(balloon=True):
+                    log.warning("添加托盘图标失败，改为直接退出")
+                    return None
+                _hide_window(hwnd)
+                log.info("窗口已最小化到系统托盘")
+                return False  # 取消本次关闭，仅隐藏窗口
+            except Exception:
+                log.warning("最小化到托盘失败，改为直接退出", exc_info=True)
+                return None
 
         def _apply_top(flag):
             try:
@@ -658,6 +766,12 @@ def main() -> int:
         else:
             webview.start()
     finally:
+        try:
+            t = tray_ctl.get("tray")
+            if t is not None:
+                t.stop()
+        except Exception:
+            pass
         try:
             from app import runtime
             runtime.set_window_control(None)
