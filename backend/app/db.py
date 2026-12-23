@@ -122,23 +122,48 @@ class Database:
 
 
 _db: Database | None = None
+_db_lock = threading.RLock()
 
 
 def database() -> Database:
     """返回当前数据目录对应的数据库连接（UTW_DATA_DIR 切换时自动重建）。"""
     global _db
-    target = data_dir() / "data.sqlite3"
-    if _db is None or _db.path != target:
-        if _db is not None:
-            _db.close()
-        _db = Database(target)
-    return _db
+    with _db_lock:
+        target = data_dir() / "data.sqlite3"
+        if _db is None or _db.path != target:
+            if _db is not None:
+                _db.checkpoint()
+                _db.close()
+            _db = Database(target)
+        return _db
 
 
 def reset() -> Database:
     """关闭旧连接并重建（测试切换数据目录时使用）。"""
     global _db
-    if _db is not None:
-        _db.close()
+    with _db_lock:
+        if _db is not None:
+            try:
+                _db.checkpoint()
+            except Exception:
+                pass
+            _db.close()
+            _db = None
+        return database()
+
+
+def shutdown() -> None:
+    """退出清理：先 WAL checkpoint(TRUNCATE) 再关闭连接，之后自动重连；可重复调用。"""
+    global _db
+    with _db_lock:
+        d = _db
         _db = None
-    return database()
+        if d is not None:
+            try:
+                d.checkpoint()
+            except Exception:
+                pass
+            try:
+                d.close()
+            except Exception:
+                pass

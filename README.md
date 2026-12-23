@@ -1,6 +1,8 @@
-# UltimateToolWeb — 调试工具（v1.1.14 稳定性修复版）
+# UltimateToolWeb — 调试工具（v1.1.15 体验与健壮性优化版）
 
-> **当前发布版本：v1.1.14**（2026-12-23，稳定性修复版：放宽检查更新超时到 12 秒（弱网/Gitee 慢时不再误报超时失败）；受限沙箱环境自动为 WebView2 追加 `--no-sandbox`，修复白屏）。\n>\n> **v1.1.13**（2026-12-22，SQLite 存储版：全部业务数据统一存入 `%APPDATA%/UltimateToolWeb/data.sqlite3`，写入不再整文件重写 + fsync（HTTP 历史 6.9ms→0.3ms、设置保存 7.0ms→0.8ms、审计写入 70.5ms→0.3ms、审计日志页查询 400ms→3.2ms）；旧 JSON/JSONL 数据首次启动自动导入并改名 `*.pre-sqlite.bak` 保留；桌面壳新增 `UTW_WEBVIEW_DEBUG_PORT` 环境变量用于 WebView2 远程调试）。国内下载优先走 Gitee 镜像：`https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe`（程序默认更新源也已改为 Gitee 优先、GitHub Pages 备用）。
+> **当前发布版本：v1.1.15**（2026-12-23，体验与健壮性优化版：在线更新支持静默升级（一次点击自动安装并重启、断点续传与失败重试、优先使用上次可用的更新源）；应用单实例保护（重复启动激活已有窗口）；运行日志实时写入 `ultimatetool_web.log` 并 2MB×3 轮转；退出时自动 WAL checkpoint 清理；配置备份补全知识库/场景/历史/运行记录/审计并可下载整库 SQLite 快照；SFTP 下载统一走系统另存为；官网打不开时给出提示；WebView2 沙箱兼容新增 `UTW_WEBVIEW_NO_SANDBOX` 显式开关）。
+>
+> **v1.1.14**（2026-12-23，稳定性修复版：放宽检查更新超时到 12 秒（弱网/Gitee 慢时不再误报超时失败）；受限沙箱环境自动为 WebView2 追加 `--no-sandbox`，修复白屏）。\n>\n> **v1.1.13**（2026-12-22，SQLite 存储版：全部业务数据统一存入 `%APPDATA%/UltimateToolWeb/data.sqlite3`，写入不再整文件重写 + fsync（HTTP 历史 6.9ms→0.3ms、设置保存 7.0ms→0.8ms、审计写入 70.5ms→0.3ms、审计日志页查询 400ms→3.2ms）；旧 JSON/JSONL 数据首次启动自动导入并改名 `*.pre-sqlite.bak` 保留；桌面壳新增 `UTW_WEBVIEW_DEBUG_PORT` 环境变量用于 WebView2 远程调试）。国内下载优先走 Gitee 镜像：`https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe`（程序默认更新源也已改为 Gitee 优先、GitHub Pages 备用）。
 >
 > **v1.1.12**（2026-12-22）：审计日志改为追加式 JSONL 存储；清理入口冗余导入。
 >
@@ -11,7 +13,7 @@
 > **v1.1.10**（2026-12-20）：在 v1.1.9 重建版基础上修复：桌面版导出/下载无反应、状态栏提示不显示、HTTP 历史回填不带主机、串口未选端口无提示、场景菜单置灰无原因、轻提示停留过短；并开启在线自检更新（`version.json` 发布版本已升到 1.1.10，旧版 1.1.9 客户端可直接检查到并下载更新）。
 >
 > 2026-12-13 发布 v1.1.9 之后原工程源码丢失。本工程以**桌面安装版 v1.1.9 的实际行为**为基准重建，接口与界面均已对齐原版：
-> - 前端：直接使用找回的 **v1.1.9 原版前端构建产物**（`frontend/v1.1.9-dist/`，目录名沿用），经 `scripts/patch_frontend.py` 打上 A~H 八项最小补丁（选中即复制开关、HTTP 历史回填、串口提示、状态栏 hint、场景菜单说明、toast 时长、版本号字面量），界面、交互与原版一致
+> - 前端：直接使用找回的 **v1.1.9 原版前端构建产物**（`frontend/v1.1.9-dist/`，目录名沿用），经 `scripts/patch_frontend.py` 打上 A~I 最小补丁（选中即复制开关、HTTP 历史回填、串口提示、状态栏 hint、场景菜单说明、toast 时长、版本号字面量、SFTP 统一下载），并追加 `utw-v115-fix.js`（设置页「备份数据库」按钮、官网失败提示），界面、交互与原版一致
 > - 后端：Python 3.13 + FastAPI + uvicorn（paramiko / pyserial / pymodbus / python-snap7 / httpx），按原版接口契约重写
 > - 桌面壳：pywebview（`backend/desktop.py`），PyInstaller 打成免安装目录版
 > - `frontend/src/` 下另保留一版自研 Vue3 界面（功能少于原版，默认**不构建**，见 `scripts/build_vue_frontend.bat`）
@@ -28,7 +30,8 @@
 | 场景编排 | 多协议步骤串联、变量替换、断言/重试/超时、失败匹配知识库、Markdown 报告、运行历史 |
 | 诊断知识库 | 原版 13 条内置故障条目 + 自定义条目 CRUD、检索 |
 | 审计日志 | 写操作留痕（proto/action/target/改前/改后/结果）、筛选统计、CSV 导出、只读模式拦截 |
-| 设置 | 偏好设置、在线更新（多源 version.json + SHA256 校验）、备份/恢复、连接记录导入导出 |
+| 桌面壳 | 单实例保护（激活已有窗口）、运行日志轮转、退出 WAL checkpoint、受限环境 WebView2 兼容（`UTW_WEBVIEW_NO_SANDBOX` 可显式控制） |
+| 设置 | 偏好设置、在线更新（多源 version.json + SHA256 校验、静默升级、断点续传）、完整 JSON 备份/恢复、整库 SQLite 快照下载、连接记录导入导出 |
 
 ## 目录
 
@@ -40,10 +43,10 @@ UltimateToolWeb/
     app/
       contract.py            ApiError 业务异常
       paths.py               资源目录、数据目录（%APPDATA%/UltimateToolWeb，UTW_DATA_DIR 可覆盖）
-      store.py               JSON 存储 + 默认设置（settings / records / kb_custom / http / scenarios / audit_logs）
+      store.py               SQLite 存储层（kv / records / kb_custom / scenarios / http_history / scenario_runs / audit_logs）+ 默认设置
       data/                  内置数据：kb_builtin.json（13 条知识库）、http_templates.json（4 个 RCS 模板）
       services/              audit / ssh / modbus / s7 / serial_service / kb / http_client / scenario / update
-    tests/                   pytest（17 项契约测试，全部用假客户端，不依赖真实设备）
+    tests/                   pytest（36 项，含接口契约 / 功能 / SQLite 存储 / v1.1.15 新能力，全部用假客户端或本地 mock，不依赖真实设备）
   frontend/
     v1.1.9-dist/             原版 v1.1.9 前端构建产物（发布默认使用）
     src/                     自研 Vue3 界面（可选，默认不构建）

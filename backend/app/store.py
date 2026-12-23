@@ -250,6 +250,16 @@ def _kv_set(key: str, value: Any) -> None:
         )
 
 
+# ---------- 内部偏好（与用户设置隔离，如上次成功的更新源） ----------
+
+def preference(key: str, default: Any = None) -> Any:
+    return _kv_get(f"pref:{key}", default)
+
+
+def set_preference(key: str, value: Any) -> None:
+    _kv_set(f"pref:{key}", value)
+
+
 def settings() -> dict:
     """默认设置 + 已保存覆盖项（支持前端自行追加的 serialForm/serialHistory/sshSnippets 等键）。"""
     d = copy.deepcopy(DEFAULT_SETTINGS)
@@ -394,6 +404,24 @@ def http_history_clear() -> None:
     d = _get_db()
     with d.cursor() as cur:
         cur.execute("DELETE FROM http_history")
+
+
+def save_http_history(rows: list) -> list:
+    """整表替换 HTTP 历史（备份恢复用）；保留原有 id/ts，无 id 时自增。"""
+    clean = [r for r in (rows or []) if isinstance(r, dict)]
+    d = _get_db()
+    with d.transaction() as cur:
+        cur.execute("DELETE FROM http_history")
+        for r in clean:
+            hid = r.get("id")
+            payload = {k: v for k, v in r.items() if k != "id"}
+            ts = float(payload.get("ts") or 0)
+            raw = json.dumps(payload, ensure_ascii=False)
+            if isinstance(hid, int) and hid > 0:
+                cur.execute("INSERT OR REPLACE INTO http_history(id, ts, data) VALUES(?,?,?)", (hid, ts, raw))
+            else:
+                cur.execute("INSERT INTO http_history(ts, data) VALUES(?,?)", (ts, raw))
+    return http_history_rows()
 
 
 # ---------- 场景运行记录（独立表） ----------

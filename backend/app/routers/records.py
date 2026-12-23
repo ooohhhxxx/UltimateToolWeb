@@ -6,19 +6,27 @@ import copy
 import csv
 import io
 import json
+import logging
 import os
+import sqlite3
 import time
 import uuid
+from datetime import datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse
 
+from app import db as dbmod
 from app import secret, store
 from app.contract import ApiError
-from app.paths import APP_VERSION
+from app.paths import APP_VERSION, data_dir
 from app.routers.common import now_text, read_body
 from app.services.ssh import manager as ssh
 
 router = APIRouter()
+log = logging.getLogger("utw.backup")
+BACKUP_KEEP = 5
 
 # ---------------- 连接记录 ----------------
 def _record_public(r: dict) -> dict:
@@ -218,14 +226,65 @@ _migrate_records()
 
 
 # ---------------- 备份 ----------------
+def _prune_backups(out_dir: Path, keep: int = BACKUP_KEEP) -> None:
+    try:
+        files = sorted(out_dir.glob("UltimateToolWeb-backup-*.sqlite3"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in files[keep:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _create_db_snapshot() -> Path:
+    """用 SQLite 在线备份 API 生成一致性快照（WAL 中已提交的数据也会包含，不阻塞正常读写）。"""
+    src_path = dbmod.database().path
+    out_dir = data_dir() / "backups"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    final = out_dir / f"UltimateToolWeb-backup-{stamp}.sqlite3"
+    if final.exists():
+        final = out_dir / f"UltimateToolWeb-backup-{stamp}-{uuid.uuid4().hex[:4]}.sqlite3"
+    tmp = out_dir / f".snapshot-{uuid.uuid4().hex}.tmp"
+    src = sqlite3.connect(str(src_path), timeout=10.0)
+    try:
+        src.execute("PRAGMA busy_timeout=5000")
+        dst = sqlite3.connect(str(tmp))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+    finally:
+        src.close()
+    os.replace(tmp, final)
+    _prune_backups(out_dir)
+    return final
+
+
 @router.get("/api/backup/export")
 def backup_export():
+    """完整 JSON 备份：设置 + 连接记录（不含明文密码）+ 知识库/场景/历史/运行记录/审计日志。"""
     return {
         "app": "调试工具",
         "version": APP_VERSION,
         "exported_at": now_text(),
         "settings": store.settings(),
         "records": [_record_public(r) for r in store.records()],
+        "kb_custom": store.kb_custom(),
+        "scenarios": store.scenarios(),
+        "http_history": store.http_history_rows(),
+        "scenario_runs": store.scenario_runs(),
+        "audit_logs": store.audit_logs(),
     }
 
 
@@ -239,7 +298,38 @@ async def backup_import(request: Request):
     added = skipped = 0
     if records_in is not None:
         added, skipped = _import_records(records_in)
-    return {"ok": True, "settings_applied": bool(settings_in),
-            "records_imported": added, "records_skipped": skipped}
+    restored: dict = {}
+    try:
+        if isinstance(body.get("kb_custom"), list):
+            restored["kb_custom"] = len(store.save_kb_custom(body["kb_custom"]))
+        if isinstance(body.get("scenarios"), list):
+            restored["scenarios"] = len(store.save_scenarios(body["scenarios"]))
+        if isinstance(body.get("http_history"), list):
+            restored["http_history"] = len(store.save_http_history(body["http_history"]))
+        if isinstance(body.get("scenario_runs"), list):
+            restored["scenario_runs"] = len(store.save_scenario_runs(body["scenario_runs"]) or [])
+        if isinstance(body.get("audit_logs"), list):
+            restored["audit_logs"] = len(store.save_audit_logs(body["audit_logs"]) or [])
+    except Exception as e:  # noqa: BLE001
+        raise ApiError(f"导入失败：{e}") from None
+    res: dict = {"ok": True, "settings_applied": bool(settings_in),
+                 "records_imported": added, "records_skipped": skipped}
+    if restored:
+        res["restored"] = restored
+    return res
+
+
+@router.get("/api/backup/database")
+def backup_database():
+    """下载整库 SQLite 快照（含 DPAPI 密文密码，换机/换 Windows 用户后需重新录入密码）。"""
+    try:
+        path = _create_db_snapshot()
+    except Exception as e:  # noqa: BLE001
+        log.warning("生成数据库快照失败：%s", e)
+        raise ApiError(f"生成备份失败：{e}") from None
+    size = path.stat().st_size
+    log.info("数据库快照已生成：%s（%d 字节）", path, size)
+    return FileResponse(str(path), media_type="application/vnd.sqlite3", filename=path.name,
+                        headers={"X-Backup-Size": str(size)})
 
 

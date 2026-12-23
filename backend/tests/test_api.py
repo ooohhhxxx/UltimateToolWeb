@@ -128,7 +128,7 @@ def fake_session(client):
 
 def test_health_and_settings_contract(client):
     r = client.get("/api/health").json()
-    assert r["ok"] is True and r["version"] == "1.1.14"
+    assert r["ok"] is True and r["version"] == "1.1.15"
     assert set(r) == {"ok", "version", "ssh_sessions", "modbus", "s7", "serial", "ws_dropped"}
 
     s = client.get("/api/settings").json()
@@ -166,7 +166,7 @@ def test_records_crud_redaction_and_import(client):
     assert len(listed) == 1 and "password" not in listed[0]
 
     exported = client.get("/api/records/export").json()
-    assert exported["app"] == "调试工具" and exported["version"] == "1.1.14"
+    assert exported["app"] == "调试工具" and exported["version"] == "1.1.15"
     assert "exported_at" in exported and "password" not in exported["records"][0]
 
     imp = client.post("/api/records/import", json={"records": [
@@ -304,13 +304,48 @@ def test_readonly_audit_and_stats(client, fake_session):
 
 
 def test_backup_export_import(client):
+    from app import store
+
     client.post("/api/settings", json={"autoSftp": False, "serialHistory": ["AT"]})
     client.post("/api/records", json={"host": "10.0.0.9", "port": 22, "username": "u", "password": "p", "label": "PLC"})
-    b = client.get("/api/backup/export").json()
-    assert b["app"] == "调试工具" and b["version"] == "1.1.14" and "exported_at" in b
-    assert set(b) == {"app", "version", "exported_at", "settings", "records"}
-    assert b["settings"]["autoSftp"] is False and "password" not in b["records"][0]
+    store.save_kb_custom([{"id": "k1", "slug": "s1", "title": "T", "protocol": "ssh", "symptoms": "",
+                           "cause": "", "remedy": "", "tags": [], "builtin": False, "updated": 1}])
+    store.save_scenarios([{"id": "s1", "name": "场景", "steps": []}])
+    store.http_history_add({"ts": 1, "method": "GET", "url": "http://x"})
+    store.append_scenario_run({"id": "r1", "started": 1, "steps": []})
+    store.append_audit({"proto": "ssh", "action": "write", "ok": True})
 
-    res = client.post("/api/backup/import", json={"settings": {"autoSftp": True}, "records": b["records"]}).json()
-    assert res == {"ok": True, "settings_applied": True, "records_imported": 0, "records_skipped": 1}
+    b = client.get("/api/backup/export").json()
+    assert b["app"] == "调试工具" and b["version"] == "1.1.15" and "exported_at" in b
+    assert set(b) == {"app", "version", "exported_at", "settings", "records", "kb_custom", "scenarios",
+                      "http_history", "scenario_runs", "audit_logs"}
+    assert b["settings"]["autoSftp"] is False and "password" not in b["records"][0]
+    assert len(b["kb_custom"]) == 1 and len(b["scenarios"]) == 1 and len(b["http_history"]) == 1
+    assert len(b["scenario_runs"]) == 1 and len(b["audit_logs"]) == 1
+
+    # 清空新表后导入备份应全部恢复
+    store.save_kb_custom([])
+    store.save_scenarios([])
+    store.http_history_clear()
+    store.save_scenario_runs([])
+    store.save_audit_logs([])
+    res = client.post("/api/backup/import", json={
+        "settings": {"autoSftp": True}, "records": b["records"], "kb_custom": b["kb_custom"],
+        "scenarios": b["scenarios"], "http_history": b["http_history"],
+        "scenario_runs": b["scenario_runs"], "audit_logs": b["audit_logs"],
+    }).json()
+    assert res == {"ok": True, "settings_applied": True, "records_imported": 0, "records_skipped": 1,
+                   "restored": {"kb_custom": 1, "scenarios": 1, "http_history": 1,
+                                "scenario_runs": 1, "audit_logs": 1}}
+    assert len(store.kb_custom()) == 1 and len(store.scenarios()) == 1 and len(store.http_history_rows()) == 1
+    assert len(store.scenario_runs()) == 1 and len(store.audit_logs()) == 1
     assert client.get("/api/settings").json()["autoSftp"] is True
+
+
+def test_backup_import_old_payload_compatible(client):
+    """旧版备份（只有 settings + records）导入返回值不含 restored，保持兼容。"""
+    res = client.post("/api/backup/import", json={
+        "settings": {"autoSftp": True},
+        "records": [{"host": "10.0.0.9", "port": 22, "username": "u"}],
+    }).json()
+    assert res == {"ok": True, "settings_applied": True, "records_imported": 1, "records_skipped": 0}

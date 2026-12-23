@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 from fastapi import FastAPI, Request
@@ -17,7 +19,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import store
+from app import db, logging_conf, store
 from app.routers import common
 from app.contract import ApiError
 from app.paths import APP_NAME, APP_VERSION, data_dir, static_dir
@@ -26,7 +28,26 @@ from app.services.s7 import manager as s7
 from app.services.serial_service import manager as serial
 from app.services.ssh import manager as ssh
 
-app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json")
+log = logging.getLogger("utw.main")
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """启动：配置文件日志；退出：WAL checkpoint 后关闭数据库（v1.1.15）。"""
+    logging_conf.setup_logging()
+    log.info("后端启动 v%s，数据目录 %s", APP_VERSION, data_dir())
+    try:
+        yield
+    finally:
+        try:
+            db.shutdown()
+            log.info("后端停止：数据库已 checkpoint 并关闭")
+        except Exception:
+            log.warning("退出清理失败", exc_info=True)
+
+
+app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/api/docs", openapi_url="/api/openapi.json",
+              lifespan=_lifespan)
 
 
 # ---------------- 异常处理 ----------------
@@ -102,7 +123,7 @@ async def save_settings(request: Request):
 # ---------------- 业务路由（按领域拆分在 app/routers/） ----------------
 from app.routers import audit as r_audit, http as r_http, kb as r_kb, modbus as r_modbus, records as r_records, scenario as r_scenario, serial as r_serial, sftp as r_sftp, ssh as r_ssh, s7 as r_s7, update as r_update  # noqa: E402
 
-for _r in (r_ssh.router, r_sftp.router, r_modbus.router, r_s7.router, r_serial.router,
+for _r in (common.router, r_ssh.router, r_sftp.router, r_modbus.router, r_s7.router, r_serial.router,
            r_scenario.router, r_kb.router, r_http.router, r_update.router, r_audit.router, r_records.router):
     app.include_router(_r)
 
@@ -112,10 +133,12 @@ for _r in (r_ssh.router, r_sftp.router, r_modbus.router, r_s7.router, r_serial.r
 def logs_open():
     path = data_dir() / "ultimatetool_web.log"
     try:
+        logging_conf.setup_logging()
         if not path.exists() or path.stat().st_size == 0:
-            path.write_text(f"{_now_text()} UltimateToolWeb v{APP_VERSION} 运行日志已创建\n", encoding="utf-8")
+            logging.getLogger("utw.main").info("运行日志已创建（v%s）", APP_VERSION)
     except Exception:
         pass
+    log.info("用户打开运行日志：%s", path)
     try:
         if os.name == "nt" and not os.environ.get("UTW_NO_OPEN_LOG"):
             os.startfile(str(path))  # type: ignore[attr-defined]

@@ -317,7 +317,7 @@ def test_update_status_check_download_install(client, monkeypatch, tmp_path):
     st = client.get("/api/update/status").json()
     assert set(st) == {"state", "local_version", "latest_version", "progress", "message", "notes",
                        "size", "sha256", "file", "mirrors"}
-    assert st["local_version"] == "1.1.14" and st["state"] == "uptodate" and st["message"] == "已是最新版本 v1.1.14"
+    assert st["local_version"] == "1.1.15" and st["state"] == "uptodate" and st["message"] == "已是最新版本 v1.1.15"
 
     # 没有更新包时：下载/安装给出明确错误
     r = client.post("/api/update/download", json={}).json()
@@ -339,7 +339,7 @@ def test_update_status_check_download_install(client, monkeypatch, tmp_path):
     assert st["sha256"] == sha and st["mirrors"] == ["http://mirror/Setup.exe"]
 
     # 下载（校验 sha256）
-    def fake_dl(url, dest, on_progress=None, timeout=30.0):
+    def fake_dl(url, dest, on_progress=None, timeout=30.0, resume=True):
         with open(dest, "wb") as f:
             f.write(payload)
         if on_progress:
@@ -376,8 +376,8 @@ def test_update_check_all_feeds_fail(client, monkeypatch):
     assert st["state"] == "error" and "检查更新失败" in st["message"] and "network unreachable" in st["message"]
 
     # 已是最新版本分支
-    monkeypatch.setattr(update_mod, "_fetch_json", lambda url, timeout=8.0: {"version": "1.1.14", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]})
+    monkeypatch.setattr(update_mod, "_fetch_json", lambda url, timeout=8.0: {"version": "1.1.15", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]})
     client.post("/api/update/check", json={})
     st = _wait_update(lambda s: s["state"] != "checking")
-    assert st["state"] == "uptodate" and st["latest_version"] == "1.1.14" and st["message"] == "已是最新版本 v1.1.14"
+    assert st["state"] == "uptodate" and st["latest_version"] == "1.1.15" and st["message"] == "已是最新版本 v1.1.15"
     assert st["mirrors"] == ["http://m"]

@@ -10,7 +10,10 @@ E. 状态栏提示：修正 9 个页面的 hint 事件处理器的错误包装�
    「设置已保存」「已打开运行日志」「正在检查更新…」等提示（原版恒定显示「切换到 xx」）。
 F. 场景编排：「···」菜单里置灰项补充悬停原因（先运行/先选中/无步骤）。
 G. 轻提示 toast 停留时间 2600ms → 3200ms，便于看清。
-H. 版本号字面量：侧栏页脚「桌面版 · v1.1.13」与设置页默认 local_version 更新为 1.1.14。
+H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.15。
+I. SFTP 下载统一：去掉 showSaveFilePicker（小文件内存流式 + 大文件浏览器下载两套路径），
+   所有文件统一走 <a download> → WebView2 系统另存为；提示文案同步调整。
+J. index.html：引入 assets/utw-v115-fix.js（设置页「备份数据库」按钮、官网打开失败提示）。
 
 用法：python scripts/patch_frontend.py [dist_dir]
 默认 dist_dir = frontend/v1.1.9-dist
@@ -79,19 +82,38 @@ NEW_F = (
     'title:!n.steps.length?"当前没有可导出的步骤":"",action:ce}'
 )
 
-# ---------- H. 版本号字面量 1.1.13 → 1.1.14 ----------
-MARK_H = '"桌面版 · v1.1.14"'
-OLD_H1 = 'local_version:"1.1.13"'
-NEW_H1 = 'local_version:"1.1.14"'
-OLD_H2 = '"桌面版 · v1.1.13"'
-NEW_H2 = '"桌面版 · v1.1.14"'
+# ---------- H. 版本号字面量 1.1.14 → 1.1.15 ----------
+MARK_H = '"桌面版 · v1.1.15"'
+OLD_H1 = 'local_version:"1.1.14"'
+NEW_H1 = 'local_version:"1.1.15"'
+OLD_H2 = '"桌面版 · v1.1.14"'
+NEW_H2 = '"桌面版 · v1.1.15"'
 
 # ---------- G. toast 停留时间 ----------
 MARK_G = "M.value.filter(X=>X.id!==ne)},3200)"
 OLD_G = "M.value.filter(X=>X.id!==ne)},2600)"
 NEW_G = "M.value.filter(X=>X.id!==ne)},3200)"
 
-SCRIPT_TAG = '    <script src="/assets/utw-settings-fix.js" defer></script>'
+# ---------- I. SFTP 下载统一（去掉 showSaveFilePicker） ----------
+MARK_I = 'const We="文件已交给浏览器下载（进度与取消由系统下载管理）";'
+OLD_I1 = (
+    'if(typeof window.showSaveFilePicker=="function")try{ge=await(await '
+    'window.showSaveFilePicker({suggestedName:O.name})).createWritable()}catch(X)'
+    '{if((X==null?void 0:X.name)==="AbortError"){r("已取消保存");return}ge=null}'
+)
+NEW_I1 = ""
+OLD_I2 = 'if(!ge&&(!Ne||Le>Oe)){qe(We);return}'
+NEW_I2 = 'if(!ge){qe(We);return}'
+OLD_I3 = 'const We="大文件已交给浏览器直接下载（不占用内存，进度与取消由浏览器管理）";'
+NEW_I3 = MARK_I
+MARK_I2 = 'De.click(),De.remove(),ae.dlProgress=0,ae.dlNative=!1,r(Me,"ok")'
+OLD_I4 = 'De.click(),De.remove(),ae.dlProgress=0,ae.dlNative=!0,r(Me,"ok")'
+NEW_I4 = MARK_I2
+
+SCRIPT_TAGS = (
+    ("utw-settings-fix.js", '    <script src="/assets/utw-settings-fix.js" defer></script>'),
+    ("utw-v115-fix.js", '    <script src="/assets/utw-v115-fix.js" defer></script>'),
+)
 
 
 def apply_js(s: str) -> tuple[str, list[str]]:
@@ -158,32 +180,58 @@ def apply_js(s: str) -> tuple[str, list[str]]:
         msgs.append("H 版本号字面量: 已是补丁版本，跳过")
     elif s.count(OLD_H1) == 1 and s.count(OLD_H2) == 1:
         s = s.replace(OLD_H1, NEW_H1).replace(OLD_H2, NEW_H2)
-        msgs.append("H 版本号字面量: 1.1.13 → 1.1.14（侧栏页脚 + 设置页默认 local_version）")
+        msgs.append("H 版本号字面量: 1.1.14 → 1.1.15（侧栏页脚 + 设置页默认 local_version）")
     else:
         raise SystemExit(
             f"[H] 未找到唯一的补丁锚点（local_version={s.count(OLD_H1)} footer={s.count(OLD_H2)}），前端产物版本不符"
         )
 
+    # I
+    if MARK_I in s:
+        msgs.append("I SFTP 下载统一: 已是补丁版本，跳过")
+    elif (s.count(OLD_I1) == 1 and s.count(OLD_I2) == 1 and s.count(OLD_I3) == 1):
+        s = s.replace(OLD_I1, NEW_I1).replace(OLD_I2, NEW_I2).replace(OLD_I3, NEW_I3)
+        msgs.append("I SFTP 下载统一: 已去掉 showSaveFilePicker，所有文件走系统另存为下载")
+    else:
+        raise SystemExit(
+            f"[I] 未找到唯一的补丁锚点（picker={s.count(OLD_I1)} cond={s.count(OLD_I2)} text={s.count(OLD_I3)}），"
+            "前端产物版本不符"
+        )
+
+    # I2
+    if MARK_I2 in s:
+        msgs.append("I2 SFTP 下载状态条: 已是补丁版本，跳过")
+    elif s.count(OLD_I4) == 1:
+        s = s.replace(OLD_I4, NEW_I4)
+        msgs.append("I2 SFTP 下载状态条: 下载后不再显示常驻「已交给浏览器下载」提示条")
+    else:
+        raise SystemExit(f"[I2] 未找到唯一的补丁锚点（count={s.count(OLD_I4)}），前端产物版本不符")
+
     return s, msgs
 
 
-def patch_html() -> str:
+def patch_html() -> list[str]:
     s = HTML.read_text(encoding="utf-8")
-    if "utw-settings-fix.js" in s:
-        return "B index.html: 已引入 utw-settings-fix.js，跳过"
-    if "</body>" not in s:
-        raise SystemExit("index.html 缺少 </body>")
-    s = s.replace("  </body>", SCRIPT_TAG + "\n  </body>")
+    msgs: list[str] = []
+    for name, tag in SCRIPT_TAGS:
+        if name in s:
+            msgs.append(f"index.html: {name} 已引入，跳过")
+            continue
+        if "  </body>" not in s:
+            raise SystemExit("index.html 缺少 </body>")
+        s = s.replace("  </body>", tag + "\n  </body>")
+        msgs.append(f"index.html: 已引入 {name}")
     HTML.write_text(s, encoding="utf-8")
-    return "B index.html: 已引入 utw-settings-fix.js"
+    return msgs
 
 
 def main() -> None:
     if not JS.is_file():
         raise SystemExit(f"找不到前端产物：{JS}")
-    helper = DIST / "assets" / "utw-settings-fix.js"
-    if not helper.is_file():
-        raise SystemExit(f"找不到补丁脚本：{helper}")
+    for name, _tag in SCRIPT_TAGS:
+        helper = DIST / "assets" / name
+        if not helper.is_file():
+            raise SystemExit(f"找不到补丁脚本：{helper}")
     print(f"patch_frontend: {DIST}")
     s = JS.read_text(encoding="utf-8")
     s2, msgs = apply_js(s)
@@ -191,7 +239,8 @@ def main() -> None:
         JS.write_text(s2, encoding="utf-8")
     for m in msgs:
         print("  " + m)
-    print("  " + patch_html())
+    for m in patch_html():
+        print("  " + m)
 
 
 if __name__ == "__main__":
