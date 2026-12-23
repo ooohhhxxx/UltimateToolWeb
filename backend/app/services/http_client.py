@@ -240,13 +240,33 @@ def request(body: dict) -> dict:
     started = time.perf_counter()
     try:
         with httpx.Client(timeout=timeout, verify=not insecure, follow_redirects=True) as client:
-            resp = client.request(method, url, headers=headers, content=payload)
+            with client.stream(method, url, headers=headers, content=payload) as resp:
+                # 只读取到 MAX_RESP_BODY+1 字节就关闭连接：避免大响应整包进内存（截断仍有效）
+                chunks: list[bytes] = []
+                kept = 0
+                total_read = 0
+                truncated = False
+                for part in resp.iter_bytes():
+                    if not part:
+                        continue
+                    if kept < MAX_RESP_BODY:
+                        take = part[: MAX_RESP_BODY - kept]
+                        chunks.append(take)
+                        kept += len(take)
+                    total_read += len(part)
+                    if total_read > MAX_RESP_BODY:
+                        truncated = True
+                        break
             elapsed_ms = int((time.perf_counter() - started) * 1000)
-            raw = resp.content or b""
-            body_bytes = len(raw)
+            shown = b"".join(chunks)
+            body_bytes = len(shown)
+            if truncated:
+                cl = str(resp.headers.get("content-length") or "").strip()
+                if cl.isdigit() and not resp.headers.get("content-encoding"):
+                    body_bytes = int(cl)
+                else:
+                    body_bytes = total_read
             ct = resp.headers.get("content-type", "")
-            truncated = body_bytes > MAX_RESP_BODY
-            shown = raw[:MAX_RESP_BODY]
             binary = False
             encoding = ""
             if _is_text_type(ct):

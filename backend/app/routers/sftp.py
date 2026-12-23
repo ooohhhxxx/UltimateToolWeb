@@ -80,9 +80,15 @@ def sftp_download(session_id: str = "", path: str = ""):
 @router.post("/api/sftp/upload")
 async def sftp_upload(session_id: str = Form(""), remote: str = Form("."),
                       upload_id: str | None = Form(None), files: list[UploadFile] = File(default=[])):
-    packed: list[tuple[str, bytes]] = []
+    # 传文件对象而不是整文件 bytes：Starlette 的 UploadFile 超过 1MB 会自动落盘（SpooledTemporaryFile），
+    # 由工作线程分块读取上传，避免大文件在内存中重复占用。
+    packed: list[tuple[str, object]] = []
     for f in files:
-        packed.append((f.filename or "upload.bin", await f.read()))
+        try:
+            f.file.seek(0)
+        except Exception:
+            pass
+        packed.append((f.filename or "upload.bin", f.file))
     return await asyncio.to_thread(ssh.sftp_upload, session_id, remote, packed, upload_id)
 
 
@@ -99,8 +105,8 @@ def sftp_upload_progress(upload_id: str = ""):
 @router.post("/api/sftp/zip")
 async def sftp_zip(request: Request):
     b = await read_body(request)
-    data, count = await asyncio.to_thread(ssh.sftp_zip, b.get("session_id", ""),
-                                          b.get("paths", []), b.get("archive_name", "download"))
+    zip_file, count = await asyncio.to_thread(ssh.sftp_zip, b.get("session_id", ""),
+                                              b.get("paths", []), b.get("archive_name", "download"))
     name = str(b.get("archive_name") or "download")
     if not name.lower().endswith(".zip"):
         name += ".zip"
@@ -109,6 +115,20 @@ async def sftp_zip(request: Request):
         "Cache-Control": "no-store",
         "X-Zip-Files": str(count),
     }
-    return Response(content=data, media_type="application/zip", headers=headers)
+
+    def _iter_zip():
+        try:
+            while True:
+                chunk = zip_file.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                zip_file.close()
+            except Exception:
+                pass
+
+    return StreamingResponse(_iter_zip(), media_type="application/zip", headers=headers)
 
 

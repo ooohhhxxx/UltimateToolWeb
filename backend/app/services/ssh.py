@@ -21,6 +21,7 @@ import hashlib
 import io
 import os
 import stat
+import tempfile
 import threading
 import time
 import uuid
@@ -33,6 +34,8 @@ from ..contract import ApiError
 from . import audit
 
 MAX_ZIP_BYTES = 256 * 1024 * 1024
+MAX_TEXT_BYTES = 8 * 1024 * 1024       # 文本编辑器读取上限（超过请直接下载）
+MAX_UPLOAD_RECORDS = 50                # 上传进度记录最多保留条数
 
 
 @dataclass
@@ -322,42 +325,84 @@ class SSHManager:
         except LookupError:
             raw = cmd.encode("utf-8", errors="replace")
 
-        sink = {"out": [], "err": []}
-
-        def drain(stream, key):
-            try:
-                while True:
-                    chunk = stream.read(32768)
-                    if not chunk:
-                        break
-                    sink[key].append(chunk)
-            except Exception:
-                pass
-
+        out_chunks: list[bytes] = []
+        err_chunks: list[bytes] = []
+        chan = None
         try:
             with sess.io_lock:
                 client = sess.client
-            _in, stdout, stderr = client.exec_command(raw, timeout=timeout)
-            t = threading.Thread(target=drain, args=(stderr, "err"), daemon=True, name="ssh-exec-err")
-            t.start()
-            try:
-                drain(stdout, "out")
-                t.join(max(1.0, timeout))
-                rc = stdout.channel.recv_exit_status()
-            finally:
+            _in, stdout, _stderr = client.exec_command(raw, timeout=timeout)
+            chan = getattr(stdout, "channel", stdout)
+            deadline = time.time() + timeout
+            timed_out = False
+
+            def _drain_available() -> bool:
+                got = False
+                while True:
+                    try:
+                        if not chan.recv_ready():
+                            break
+                        chunk = chan.recv(32768)
+                    except Exception:
+                        break
+                    if not chunk:
+                        break
+                    out_chunks.append(chunk)
+                    got = True
+                while True:
+                    try:
+                        if not chan.recv_stderr_ready():
+                            break
+                        chunk = chan.recv_stderr(32768)
+                    except Exception:
+                        break
+                    if not chunk:
+                        break
+                    err_chunks.append(chunk)
+                    got = True
+                return got
+
+            while True:
+                got = _drain_available()
+                closed = bool(getattr(chan, "closed", False))
                 try:
-                    stdout.channel.close()
+                    exit_ready = bool(chan.exit_status_ready())
                 except Exception:
-                    pass
+                    exit_ready = closed
+                if exit_ready and not got:
+                    _drain_available()  # 收掉退出状态到达前的最后一段输出
+                    break
+                if closed and not got:
+                    break
+                if time.time() >= deadline:
+                    timed_out = True
+                    break
+                if not got:
+                    time.sleep(0.01)
+
+            if timed_out:
+                raise TimeoutError(f"命令执行超时（{timeout:g} 秒），已中断等待")
+            try:
+                rc = int(chan.recv_exit_status())
+            except Exception:
+                rc = -1
             sess.last_active = time.time()
-            out = b"".join(sink["out"]).decode(sess.encoding, errors="replace")
-            err = b"".join(sink["err"]).decode(sess.encoding, errors="replace")
+            out = b"".join(out_chunks).decode(sess.encoding, errors="replace")
+            err = b"".join(err_chunks).decode(sess.encoding, errors="replace")
             audit.log("ssh", "exec", target=cmd[:200], new_value=f"exit={rc}", ok=True, host=sess.host_label())
             return {"status": rc, "out": out, "err": err}
         except Exception as exc:
-            msg = "命令执行失败：" + (str(exc) or exc.__class__.__name__)
+            msg = str(exc) or exc.__class__.__name__
+            if not msg.startswith("命令执行超时"):
+                msg = "命令执行失败：" + msg
             audit.log("ssh", "exec", target=cmd[:200], ok=False, error=msg, host=sess.host_label())
             raise ApiError(msg) from None
+        finally:
+            if chan is not None:
+                try:
+                    chan.close()
+                except Exception:
+                    pass
 
     # ---------------- 交互式 shell ----------------
     def open_shell(self, sid: str, width: int = 80, height: int = 24):
@@ -499,7 +544,10 @@ class SSHManager:
         if audit.readonly():
             audit.block_if_readonly("sftp", "delete", "删除文件", target=str(path))
         sess = self._sftp_of(sid)
-        path = str(path)
+        path = str(path or "").strip()
+        parts = [p for p in path.split("/") if p]
+        if not parts or any(p == ".." for p in parts):
+            raise ApiError("不能删除根目录或包含 .. 的路径")
         try:
             with sess.io_lock:
                 if is_dir:
@@ -523,11 +571,23 @@ class SSHManager:
         try:
             with sess.io_lock:
                 st = sess.sftp.stat(str(path))
+                size_hint = int(getattr(st, "st_size", 0) or 0)
+                if size_hint > MAX_TEXT_BYTES:
+                    raise ApiError(
+                        f"文件过大（{size_hint / 1048576:.1f} MB），请直接下载查看"
+                        f"（文本编辑最大支持 {MAX_TEXT_BYTES // 1048576} MB）"
+                    )
                 with sess.sftp.open(str(path), "rb") as f:
-                    raw = f.read()
+                    raw = f.read(MAX_TEXT_BYTES + 1)
             mtime = int(getattr(st, "st_mtime", 0) or 0)
+        except ApiError:
+            raise
         except Exception as exc:
             raise ApiError(str(exc) or exc.__class__.__name__) from None
+        if len(raw) > MAX_TEXT_BYTES:
+            raise ApiError(
+                f"文件过大，请直接下载查看（文本编辑最大支持 {MAX_TEXT_BYTES // 1048576} MB）"
+            )
         binary = b"\x00" in raw[:8192]
         lossy = False
         if binary:
@@ -616,36 +676,89 @@ class SSHManager:
         name = os.path.basename(str(path).rstrip("/")) or "download"
         return sess, size, gen(), name
 
-    def sftp_upload(self, sid: str, remote: str, files: list[tuple[str, bytes]],
-                    upload_id: str | None = None) -> dict:
+    @staticmethod
+    def _safe_upload_name(name) -> str:
+        base = str(name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+        return "upload.bin" if base in ("", ".", "..") else base
+
+    def _prune_uploads(self, keep: int = MAX_UPLOAD_RECORDS) -> None:
+        """只保留最近 keep 条已结束的上传记录，避免长期运行字典无限增长。"""
+        finished = [uid for uid, rec in self._uploads.items()
+                    if rec.get("state") in ("done", "error", "cancelled")]
+        for uid in finished[: max(0, len(finished) - keep)]:
+            self._uploads.pop(uid, None)
+
+    def sftp_upload(self, sid: str, remote: str, files: list, upload_id: str | None = None) -> dict:
+        """上传文件。files 每项为 (name, bytes) 或 (name, fileobj)；fileobj 会分块读取，避免整文件进内存。"""
         uid = upload_id or uuid.uuid4().hex[:16]
         if audit.readonly():
             audit.block_if_readonly("sftp", "upload", "上传文件", target="上传请求")
         sess = self._sftp_of(sid)
         remote = str(remote or ".")
-        total = sum(len(b) for _, b in files)
-        self._uploads[uid] = {"ok": True, "progress": 0, "state": "uploading", "done": 0,
-                              "total": total, "message": ""}
-        cancel = threading.Event()
-        self._uploads[uid]["_cancel"] = cancel
+        total = 0
+        for _name, src in files:
+            if isinstance(src, (bytes, bytearray, memoryview)):
+                total += len(src)
+                continue
+            try:
+                pos = src.tell()
+                src.seek(0, os.SEEK_END)
+                total += max(0, src.tell() - pos)
+                src.seek(pos)
+            except Exception:
+                pass
+        with self._lock:
+            self._prune_uploads()
+            self._uploads[uid] = {"ok": True, "progress": 0, "state": "uploading", "done": 0,
+                                  "total": total, "message": ""}
+            cancel = threading.Event()
+            self._uploads[uid]["_cancel"] = cancel
+
+        def _progress(done: int) -> None:
+            self._uploads[uid]["done"] = done
+            self._uploads[uid]["progress"] = int(done * 100 / total) if total else 100
+
         shown: list[str] = []
         try:
             done = 0
             with sess.io_lock:
-                for name, data in files:
+                for raw_name, src in files:
+                    name = self._safe_upload_name(raw_name)
                     target = f"{remote.rstrip('/')}/{name}" if remote not in ("", ".") else name
                     shown.append(f"{remote}/{name}" if remote else name)
                     with sess.sftp.open(target, "wb") as rfh:
-                        step = 65536
-                        for i in range(0, len(data), step):
-                            if cancel.is_set():
-                                self._uploads[uid].update(state="cancelled", message="上传已取消")
-                                raise ApiError("上传已取消")
-                            rfh.write(data[i:i + step])
-                            done += min(step, len(data) - i)
-                            self._uploads[uid]["done"] = done
-                            self._uploads[uid]["progress"] = int(done * 100 / total) if total else 100
+                        if isinstance(src, (bytes, bytearray, memoryview)):
+                            data = bytes(src)
+                            pos = 0
+                            while pos < len(data):
+                                if cancel.is_set():
+                                    self._uploads[uid].update(state="cancelled", message="上传已取消")
+                                    raise ApiError("上传已取消")
+                                chunk = data[pos:pos + 65536]
+                                rfh.write(chunk)
+                                pos += len(chunk)
+                                done += len(chunk)
+                                _progress(done)
+                        else:
+                            try:
+                                src.seek(0)
+                            except Exception:
+                                pass
+                            while True:
+                                if cancel.is_set():
+                                    self._uploads[uid].update(state="cancelled", message="上传已取消")
+                                    raise ApiError("上传已取消")
+                                chunk = src.read(65536)
+                                if not chunk:
+                                    break
+                                if isinstance(chunk, str):
+                                    chunk = chunk.encode("utf-8")
+                                rfh.write(chunk)
+                                done += len(chunk)
+                                _progress(done)
             self._uploads[uid].update(state="done", progress=100, message="")
+            with self._lock:
+                self._prune_uploads()
             audit.log("sftp", "upload", target="上传请求", new_value="见传输进度", ok=True,
                       host=sess.host_label())
             return {"ok": True, "files": shown, "upload_id": uid}
@@ -671,29 +784,33 @@ class SSHManager:
             return {"ok": False, "progress": 0, "state": "unknown"}
         return {k: v for k, v in rec.items() if not k.startswith("_") and k != "ok"} | {"ok": True}
 
-    def sftp_zip(self, sid: str, paths: list[str], archive_name: str = "download") -> tuple[bytes | None, int]:
+    def sftp_zip(self, sid: str, paths: list[str], archive_name: str = "download"):
+        """把远端文件/目录打包为 zip。返回 (临时文件对象, 文件数)：内容较多时自动落盘，避免整包驻留内存。"""
         if audit.readonly():
             audit.block_if_readonly("sftp", "download", "打包下载", target="打包请求")
         sess = self._sftp_of(sid)
         if not isinstance(paths, list) or not paths:
             raise ApiError("请选择要打包的文件")
-        buf = io.BytesIO()
+        tmp = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")
         total = 0
         count = 0
         try:
             with sess.io_lock:
-                with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
                     for p in paths:
                         total, count = self._zip_add(sess.sftp, zf, str(p), total, count)
                         if total > MAX_ZIP_BYTES:
                             raise ApiError("打包内容超过 256 MB 上限，请分批下载")
+            tmp.seek(0)
         except ApiError:
+            tmp.close()
             raise
         except Exception as exc:
+            tmp.close()
             raise ApiError(str(exc) or exc.__class__.__name__) from None
         audit.log("sftp", "download", target="打包下载", new_value=f"{count} 个文件",
                   ok=True, host=sess.host_label())
-        return buf.getvalue(), count
+        return tmp, count
 
     def _zip_add(self, sftp, zf: zipfile.ZipFile, path: str, total: int, count: int) -> tuple[int, int]:
         st = sftp.stat(path)
@@ -702,12 +819,23 @@ class SSHManager:
                 total, count = self._zip_add(sftp, zf, path.rstrip("/") + "/" + a.filename, total, count)
             return total, count
         arc = path.replace("\\", "/").lstrip("/")
-        with sftp.open(path, "rb") as f:
-            data = f.read()
-        total += len(data)
-        if total > MAX_ZIP_BYTES:
-            raise ApiError("打包内容超过 256 MB 上限，请分批下载")
-        zf.writestr(arc, data)
+        try:
+            dt = time.localtime(int(getattr(st, "st_mtime", 0) or time.time()))[:6]
+        except Exception:
+            dt = time.localtime()[:6]
+        if dt[0] < 1980:
+            dt = (1980, 1, 1, 0, 0, 0)
+        info = zipfile.ZipInfo(arc, date_time=dt)
+        info.compress_type = zipfile.ZIP_DEFLATED
+        with sftp.open(path, "rb") as f, zf.open(info, "w") as dest:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_ZIP_BYTES:
+                    raise ApiError("打包内容超过 256 MB 上限，请分批下载")
+                dest.write(chunk)
         return total, count + 1
 
 

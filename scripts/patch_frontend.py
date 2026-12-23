@@ -10,10 +10,11 @@ E. 状态栏提示：修正 9 个页面的 hint 事件处理器的错误包装�
    「设置已保存」「已打开运行日志」「正在检查更新…」等提示（原版恒定显示「切换到 xx」）。
 F. 场景编排：「···」菜单里置灰项补充悬停原因（先运行/先选中/无步骤）。
 G. 轻提示 toast 停留时间 2600ms → 3200ms，便于看清。
-H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.15。
+H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.16。
 I. SFTP 下载统一：去掉 showSaveFilePicker（小文件内存流式 + 大文件浏览器下载两套路径），
    所有文件统一走 <a download> → WebView2 系统另存为；提示文案同步调整。
-J. index.html：引入 assets/utw-v115-fix.js（设置页「备份数据库」按钮、官网打开失败提示）。
+J. index.html：引入 assets/utw-v115-fix.js（设置页「备份数据库」按钮、官网打开失败提示）与
+   assets/utw-v116-fix.js（日志说明文案、关闭行为移除未实现的「最小化到托盘」）。
 
 用法：python scripts/patch_frontend.py [dist_dir]
 默认 dist_dir = frontend/v1.1.9-dist
@@ -82,12 +83,12 @@ NEW_F = (
     'title:!n.steps.length?"当前没有可导出的步骤":"",action:ce}'
 )
 
-# ---------- H. 版本号字面量 1.1.14 → 1.1.15 ----------
-MARK_H = '"桌面版 · v1.1.15"'
-OLD_H1 = 'local_version:"1.1.14"'
-NEW_H1 = 'local_version:"1.1.15"'
-OLD_H2 = '"桌面版 · v1.1.14"'
-NEW_H2 = '"桌面版 · v1.1.15"'
+# ---------- H. 版本号字面量 1.1.15 → 1.1.16 ----------
+MARK_H = '"桌面版 · v1.1.16"'
+OLD_H1 = 'local_version:"1.1.15"'
+NEW_H1 = 'local_version:"1.1.16"'
+OLD_H2 = '"桌面版 · v1.1.15"'
+NEW_H2 = '"桌面版 · v1.1.16"'
 
 # ---------- G. toast 停留时间 ----------
 MARK_G = "M.value.filter(X=>X.id!==ne)},3200)"
@@ -110,9 +111,20 @@ MARK_I2 = 'De.click(),De.remove(),ae.dlProgress=0,ae.dlNative=!1,r(Me,"ok")'
 OLD_I4 = 'De.click(),De.remove(),ae.dlProgress=0,ae.dlNative=!0,r(Me,"ok")'
 NEW_I4 = MARK_I2
 
+# ---------- K. 窗口置顶改走同进程后端接口（不依赖 pywebview js_api） ----------
+MARK_K = "/api/window/always-on-top"
+MARK_K2 = 'window.addEventListener("pywebviewready",()=>{i.value=!0},{once:!0})'
+OLD_K2 = 'window.addEventListener("pywebviewready",()=>{i.value=!0,y()},{once:!0})'
+NEW_K2 = MARK_K2
+OLD_K = 'function y(){if(o)try{window.pywebview.api.setAlwaysOnTop(!!m.alwaysOnTop)}catch{}}'
+NEW_K = ('function y(){if(o)try{fetch("/api/window/always-on-top",{method:"POST",'
+         'headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!!m.alwaysOnTop})})'
+         '.catch(function(){})}catch(e){}}')
+
 SCRIPT_TAGS = (
     ("utw-settings-fix.js", '    <script src="/assets/utw-settings-fix.js" defer></script>'),
     ("utw-v115-fix.js", '    <script src="/assets/utw-v115-fix.js" defer></script>'),
+    ("utw-v116-fix.js", '    <script src="/assets/utw-v116-fix.js" defer></script>'),
 )
 
 
@@ -180,7 +192,7 @@ def apply_js(s: str) -> tuple[str, list[str]]:
         msgs.append("H 版本号字面量: 已是补丁版本，跳过")
     elif s.count(OLD_H1) == 1 and s.count(OLD_H2) == 1:
         s = s.replace(OLD_H1, NEW_H1).replace(OLD_H2, NEW_H2)
-        msgs.append("H 版本号字面量: 1.1.14 → 1.1.15（侧栏页脚 + 设置页默认 local_version）")
+        msgs.append("H 版本号字面量: 1.1.15 → 1.1.16（侧栏页脚 + 设置页默认 local_version）")
     else:
         raise SystemExit(
             f"[H] 未找到唯一的补丁锚点（local_version={s.count(OLD_H1)} footer={s.count(OLD_H2)}），前端产物版本不符"
@@ -197,6 +209,24 @@ def apply_js(s: str) -> tuple[str, list[str]]:
             f"[I] 未找到唯一的补丁锚点（picker={s.count(OLD_I1)} cond={s.count(OLD_I2)} text={s.count(OLD_I3)}），"
             "前端产物版本不符"
         )
+
+    # K
+    if MARK_K in s:
+        msgs.append("K 窗口置顶接口: 已是补丁版本，跳过")
+    elif s.count(OLD_K) == 1:
+        s = s.replace(OLD_K, NEW_K)
+        msgs.append("K 窗口置顶接口: 改走 POST /api/window/always-on-top（进程内回调，无 js_api）")
+    else:
+        raise SystemExit(f"[K] 未找到唯一的补丁锚点（count={s.count(OLD_K)}），前端产物版本不符")
+
+    # K2：启动时不再由前端触发置顶接口（桌面壳已按设置创建窗口；避免页面刚加载就跨线程切换置顶）
+    if MARK_K2 in s:
+        msgs.append("K2 启动置顶调用: 已是补丁版本，跳过")
+    elif s.count(OLD_K2) == 1:
+        s = s.replace(OLD_K2, NEW_K2)
+        msgs.append("K2 启动置顶调用: 移除 pywebviewready 时的多余置顶请求")
+    else:
+        raise SystemExit(f"[K2] 未找到唯一的补丁锚点（count={s.count(OLD_K2)}），前端产物版本不符")
 
     # I2
     if MARK_I2 in s:

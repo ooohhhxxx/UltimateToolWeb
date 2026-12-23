@@ -35,6 +35,7 @@ log = logging.getLogger("utw.main")
 async def _lifespan(_app: FastAPI):
     """启动：配置文件日志；退出：WAL checkpoint 后关闭数据库（v1.1.15）。"""
     logging_conf.setup_logging()
+    logging_conf.apply_log_retention()
     log.info("后端启动 v%s，数据目录 %s", APP_VERSION, data_dir())
     try:
         yield

@@ -332,16 +332,33 @@ class _Stream:
     def __init__(self, data: bytes):
         self._data = data
         self.channel = self
+        self.closed = False
 
     def read(self, n=-1):
         d, self._data = self._data, b""
         return d
 
+    def recv_ready(self):
+        return bool(self._data)
+
+    def recv(self, n=32768):
+        d, self._data = self._data[:n], self._data[n:]
+        return d
+
+    def recv_stderr_ready(self):
+        return False
+
+    def recv_stderr(self, n=32768):
+        return b""
+
+    def exit_status_ready(self):
+        return not self._data
+
     def recv_exit_status(self):
         return 0
 
     def close(self):
-        pass
+        self.closed = True
 
 
 class FakeSSHClient:

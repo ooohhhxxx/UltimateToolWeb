@@ -297,6 +297,14 @@ def save_http_form(patch: dict) -> dict:
     return cur
 
 
+def set_http_form(form: dict) -> dict:
+    """整表替换 HTTP 调试表单（备份恢复用）。"""
+    with _KV_LOCK:
+        clean = {str(k): v for k, v in (form or {}).items()} if isinstance(form, dict) else {}
+        _kv_set("http_form", clean)
+        return clean
+
+
 # ---------- 记录类（按行存 JSON） ----------
 
 def _list_docs(table: str) -> list:

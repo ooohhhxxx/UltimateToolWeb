@@ -11,6 +11,7 @@ import time
 import uuid
 
 from fastapi import APIRouter, Request, WebSocket
+from starlette.websockets import WebSocketDisconnect
 
 from app.contract import ApiError
 from app.routers import common

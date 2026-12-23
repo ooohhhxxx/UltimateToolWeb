@@ -32,13 +32,13 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.15/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.16/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.15：在线更新支持静默升级（一次点击自动安装并重启、断点续传与失败重试、优先使用上次可用的更新源）；"
-    "单实例保护；运行日志实时写入并自动轮转；退出时清理 WAL；备份补全并可下载整库快照；"
-    "SFTP 下载行为统一；官网打不开时给出提示。"
+    "v1.1.16：修复 SSH 执行命令超时未生效；HTTP 调试大响应流式截断不占内存；"
+    "窗口置顶/记住位置大小设置真正生效，移除未实现的托盘选项；日志保留天数生效；"
+    "备份补齐 HTTP 表单；SFTP 文本读取上限、打包/上传流式处理、删除根目录与文件名安全校验；部分细节优化。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。

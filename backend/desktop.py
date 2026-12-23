@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 import logging
 import os
 import socket
@@ -50,6 +51,166 @@ def _data_dir() -> Path:
     except Exception:
         base = os.environ.get("APPDATA") or str(Path.home())
         return Path(base) / "UltimateToolWeb"
+
+
+# ---------------- 窗口设置（v1.1.16） ----------------
+def _geometry_path() -> Path:
+    return _data_dir() / "window.json"
+
+
+def _load_geometry() -> dict | None:
+    """读取上次保存的窗口位置/大小；显示器变化导致窗口完全移出屏幕时丢弃位置。"""
+    try:
+        raw = json.loads(_geometry_path().read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        x, y, w, h = (int(raw.get(k)) for k in ("x", "y", "width", "height"))
+    except Exception:
+        return None
+    w = max(980, min(w, 10000))
+    h = max(640, min(h, 10000))
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL("user32")
+        vx, vy = int(user32.GetSystemMetrics(76)), int(user32.GetSystemMetrics(77))
+        vw, vh = int(user32.GetSystemMetrics(78)), int(user32.GetSystemMetrics(79))
+    except Exception:
+        vx = vy = vw = vh = 0
+    if vw > 0 and vh > 0:
+        # 至少保证标题栏区域留在虚拟屏幕内
+        if x + w - 120 < vx or x + 120 > vx + vw or y + 40 < vy or y > vy + vh - 40:
+            return None
+        x = max(vx, min(x, vx + vw - 120))
+        y = max(vy, min(y, vy + vh - 40))
+    return {"x": x, "y": y, "width": w, "height": h}
+
+
+def _write_geometry_file(geom: dict) -> None:
+    try:
+        w, h = int(geom.get("width", 0)), int(geom.get("height", 0))
+        if w < 200 or h < 200:
+            return
+        p = _geometry_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps({"x": int(geom["x"]), "y": int(geom["y"]),
+                                   "width": w, "height": h}), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        log.debug("写入窗口位置失败", exc_info=True)
+
+
+def _find_own_window() -> int:
+    """按标题 + 当前进程 PID 查找主窗口句柄（纯 Win32，避免跨线程访问 WinForms 属性）。"""
+    if sys.platform != "win32":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+        found: list[int] = []
+        my_pid = os.getpid()
+
+        def _cb(hwnd, _lp):
+            try:
+                h = ctypes.c_void_p(int(hwnd)) if hwnd else None
+                if not h or not user32.IsWindowVisible(h):
+                    return True
+                n = user32.GetWindowTextLengthW(h)
+                if n <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(h, buf, n + 1)
+                if buf.value != APP_TITLE:
+                    return True
+                pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                if int(pid.value) != my_pid:
+                    return True
+                rect = wintypes.RECT()
+                if user32.GetWindowRect(h, ctypes.byref(rect)) and rect.right - rect.left > 300:
+                    found.append(int(hwnd))
+                    return False
+            except Exception:
+                pass
+            return True
+
+        user32.EnumWindows(enum_proc(_cb), 0)
+        return found[0] if found else 0
+    except Exception:
+        return 0
+
+
+def _get_window_geom(hwnd: int) -> dict | None:
+    if sys.platform != "win32" or not hwnd:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+        r = wintypes.RECT()
+        hptr = ctypes.c_void_p(int(hwnd))
+        if not user32.GetWindowRect(hptr, ctypes.byref(r)):
+            return None
+        w, h = int(r.right - r.left), int(r.bottom - r.top)
+        if w < 200 or h < 200:
+            return None
+        # GetWindowRect 返回物理像素；pywebview 的 x/y/width/height 与 create_window 用逻辑像素，需按 DPI 折算
+        dpi = 96
+        try:
+            user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+            user32.GetDpiForWindow.restype = wintypes.UINT
+            d = int(user32.GetDpiForWindow(hptr))
+            if d > 0:
+                dpi = d
+        except Exception:
+            pass
+        scale = dpi / 96.0 if dpi else 1.0
+        return {"x": int(round(r.left / scale)), "y": int(round(r.top / scale)),
+                "width": int(round(w / scale)), "height": int(round(h / scale))}
+    except Exception:
+        return None
+
+
+def _set_window_topmost(hwnd: int, flag: bool) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        bits = ctypes.sizeof(ctypes.c_void_p) * 8
+        insert = ctypes.c_void_p((-1 if flag else -2) & ((1 << bits) - 1))  # HWND_TOPMOST / HWND_NOTOPMOST
+        flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        return bool(user32.SetWindowPos(ctypes.c_void_p(int(hwnd)), insert, 0, 0, 0, 0, flags))
+    except Exception:
+        log.debug("设置窗口置顶失败", exc_info=True)
+        return False
+
+
+def _startup_settings() -> dict:
+    try:
+        from app import store
+        s = store.settings()
+        return s if isinstance(s, dict) else {}
+    except Exception:
+        return {}
 
 
 def _ensure_streams() -> None:
@@ -182,7 +343,8 @@ def _find_app_window():
                     return True
                 pid = wintypes.DWORD(0)
                 user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-                if int(pid.value) != os.getpid() and _process_exe_name(int(pid.value)).lower() == "ultimatetoolweb.exe":
+                cur_name = os.path.basename(sys.executable).lower()
+                if int(pid.value) != os.getpid() and cur_name and _process_exe_name(int(pid.value)).lower() == cur_name:
                     found.append(int(hwnd))
                     return False
             except Exception:
@@ -227,11 +389,14 @@ def _acquire_single_instance(wait_seconds: float = 5.0):
     若旧实例正在退出（例如静默升级后的重启），最多等待 wait_seconds 再放弃。"""
     deadline = time.time() + max(0.0, float(wait_seconds))
     while True:
-        handle, created, _err = _create_named_mutex()
+        handle, created, err = _create_named_mutex()
         if created:
             return True, handle
-        if handle:
-            _close_handle(handle)
+        if handle is None:
+            # 创建互斥量失败（权限/系统异常）时 fail-open：记日志后照常启动，避免应用打不开
+            log.warning("创建单实例互斥量失败（错误码 %s），跳过单实例保护直接启动", err)
+            return True, None
+        _close_handle(handle)
         hwnd = _find_app_window()
         if hwnd:
             _focus_window(hwnd)
@@ -410,14 +575,94 @@ def main() -> int:
     except Exception:
         pass
 
-    webview.create_window(APP_TITLE, url, width=1320, height=840, min_size=(980, 640))
+    window = None
     try:
+        # 窗口设置（v1.1.16）：窗口置顶立即生效，位置/大小在关闭时保存、下次启动恢复
+        settings = _startup_settings()
+        on_top = bool(settings.get("alwaysOnTop"))
+        geom = _load_geometry() if bool(settings.get("rememberWindow", True)) else None
+        kw: dict = dict(width=1320, height=840, min_size=(980, 640), on_top=on_top)
+        if geom:
+            kw.update(x=geom["x"], y=geom["y"], width=geom["width"], height=geom["height"])
+        try:
+            window = webview.create_window(APP_TITLE, url, **kw)
+        except Exception:
+            window = webview.create_window(APP_TITLE, url, width=1320, height=840, min_size=(980, 640))
+        # 窗口几何 / 置顶全部走纯 Win32（GetWindowRect / SetWindowPos），
+        # 不在后台线程读 pywebview 的 window.x/y/native 属性，避免跨线程访问 WinForms 卡死。
+        wstate: dict = {"geom": None, "hwnd": 0, "top": None, "timer": None, "lock": threading.Lock()}
+
+        def _capture():
+            try:
+                hwnd = wstate["hwnd"] or _find_own_window()
+                if not hwnd:
+                    return
+                wstate["hwnd"] = hwnd
+                g = _get_window_geom(hwnd)
+                if g:
+                    wstate["geom"] = g
+                if wstate["top"] is not None:
+                    _set_window_topmost(hwnd, bool(wstate["top"]))
+            except Exception:
+                pass
+
+        def _schedule_capture(*_args):
+            with wstate["lock"]:
+                old_timer = wstate.get("timer")
+                if old_timer is not None:
+                    try:
+                        old_timer.cancel()
+                    except Exception:
+                        pass
+                timer = threading.Timer(0.4, _capture)
+                timer.daemon = True
+                wstate["timer"] = timer
+                timer.start()
+
+        def _on_closing(*_args):
+            g = wstate.get("geom")
+            if not g:
+                return
+            try:
+                from app import store
+                if bool(store.settings().get("rememberWindow", True)):
+                    _write_geometry_file(g)
+            except Exception:
+                pass
+
+        def _apply_top(flag):
+            try:
+                wstate["top"] = bool(flag)
+                hwnd = wstate["hwnd"] or _find_own_window()
+                if hwnd:
+                    wstate["hwnd"] = hwnd
+                    _set_window_topmost(hwnd, bool(flag))
+            except Exception:
+                log.debug("切换窗口置顶失败", exc_info=True)
+
+        try:
+            from app import runtime
+            runtime.set_window_control(_apply_top)
+        except Exception:
+            log.debug("注册窗口控制回调失败", exc_info=True)
+        try:
+            window.events.shown += _schedule_capture
+            window.events.moved += _schedule_capture
+            window.events.resized += _schedule_capture
+            window.events.closing += _on_closing
+        except Exception:
+            pass
         icon = _icon_path()
         if icon:
             webview.start(icon=icon)
         else:
             webview.start()
     finally:
+        try:
+            from app import runtime
+            runtime.set_window_control(None)
+        except Exception:
+            pass
         _shutdown_server(server, thread)
         log.info("桌面窗口关闭，应用退出")
     return 0

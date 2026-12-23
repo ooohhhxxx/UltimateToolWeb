@@ -12,6 +12,7 @@ import logging
 import logging.handlers
 import os
 import threading
+import time
 from pathlib import Path
 
 from .paths import data_dir
@@ -21,10 +22,50 @@ DESKTOP_LOG_NAME = "desktop.log"
 MAX_BYTES = 2 * 1024 * 1024
 BACKUP_COUNT = 3
 LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
+LOG_KEEP_DAYS = {"7 天": 7, "30 天": 30, "永久": 0}
 _LOGGER_NAMES = ("utw", "uvicorn", "uvicorn.error", "uvicorn.access")
 
 _lock = threading.RLock()
 _state: dict = {"path": None, "handler": None, "loggers": []}
+
+
+def cleanup_old_logs(days: int, base_dir: Path | None = None) -> list[str]:
+    """清理超过 days 天的轮转历史日志（*.log.1 / .2 / .3，不影响正在写入的当前日志）。"""
+    try:
+        days_i = int(days or 0)
+    except (TypeError, ValueError):
+        days_i = 0
+    if days_i <= 0:
+        return []
+    base = Path(base_dir) if base_dir is not None else data_dir()
+    cutoff = time.time() - days_i * 86400
+    removed: list[str] = []
+    for name in (LOG_NAME, DESKTOP_LOG_NAME):
+        for child in base.glob(name + ".*"):
+            suffix = child.name[len(name) + 1:]
+            if not suffix.isdigit() or not child.is_file():
+                continue
+            try:
+                if child.stat().st_mtime < cutoff:
+                    child.unlink()
+                    removed.append(child.name)
+            except OSError:
+                pass
+    return removed
+
+
+def apply_log_retention() -> list[str]:
+    """按设置页「日志保留天数」（logKeep）清理过期轮转历史；读取失败时按默认 7 天处理。"""
+    try:
+        from . import store
+        keep = str(store.settings().get("logKeep") or "7 天")
+        days = LOG_KEEP_DAYS.get(keep, 7)
+        removed = cleanup_old_logs(days)
+        if removed:
+            logging.getLogger("utw").info("已清理过期轮转日志（%s）：%s", keep, ", ".join(removed))
+        return removed
+    except Exception:
+        return []
 
 
 class SafeRotatingFileHandler(logging.handlers.RotatingFileHandler):

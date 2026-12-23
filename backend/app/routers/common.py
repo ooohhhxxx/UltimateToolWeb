@@ -47,3 +47,16 @@ async def open_url(request: Request):
         log.warning("打开外部链接失败：%s", e)
         raise ApiError(f"无法打开默认浏览器：{e}") from None
     return {"ok": True}
+
+
+@router.post("/api/window/always-on-top")
+async def window_always_on_top(request: Request):
+    """运行时切换桌面窗口置顶（同进程回调到 desktop.py 注册的控制器，v1.1.16）。"""
+    body = await read_body(request)
+    enabled = bool(body.get("enabled"))
+    try:
+        from app import runtime
+        runtime.set_always_on_top(enabled)
+    except Exception as e:  # noqa: BLE001
+        raise ApiError(f"设置窗口置顶失败：{e}") from None
+    return {"ok": True, "enabled": enabled}

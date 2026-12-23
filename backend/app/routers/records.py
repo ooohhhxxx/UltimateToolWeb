@@ -273,13 +273,14 @@ def _create_db_snapshot() -> Path:
 
 @router.get("/api/backup/export")
 def backup_export():
-    """完整 JSON 备份：设置 + 连接记录（不含明文密码）+ 知识库/场景/历史/运行记录/审计日志。"""
+    """完整 JSON 备份：设置 + 连接记录（不含明文密码）+ HTTP 表单 + 知识库/场景/历史/运行记录/审计日志。"""
     return {
         "app": "调试工具",
         "version": APP_VERSION,
         "exported_at": now_text(),
         "settings": store.settings(),
         "records": [_record_public(r) for r in store.records()],
+        "http_form": store.http_form(),
         "kb_custom": store.kb_custom(),
         "scenarios": store.scenarios(),
         "http_history": store.http_history_rows(),
@@ -300,6 +301,9 @@ async def backup_import(request: Request):
         added, skipped = _import_records(records_in)
     restored: dict = {}
     try:
+        if isinstance(body.get("http_form"), dict):
+            store.set_http_form(body["http_form"])
+            restored["http_form"] = len(store.http_form())
         if isinstance(body.get("kb_custom"), list):
             restored["kb_custom"] = len(store.save_kb_custom(body["kb_custom"]))
         if isinstance(body.get("scenarios"), list):
