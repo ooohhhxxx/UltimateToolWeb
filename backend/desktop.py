@@ -35,6 +35,8 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from app import winapi as _winapi  # 纯 Win32 窗口/互斥量封装（v1.1.19 拆分）
+
 APP_TITLE = "调试工具"
 log = logging.getLogger("utw.desktop")
 
@@ -101,138 +103,26 @@ def _write_geometry_file(geom: dict) -> None:
 
 
 def _find_own_window() -> int:
-    """按标题 + 当前进程 PID 查找主窗口句柄（纯 Win32，避免跨线程访问 WinForms 属性）。"""
-    if sys.platform != "win32":
-        return 0
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
-        user32.EnumWindows.restype = wintypes.BOOL
-        user32.IsWindowVisible.argtypes = [wintypes.HWND]
-        user32.IsWindowVisible.restype = wintypes.BOOL
-        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-        user32.GetWindowTextLengthW.restype = ctypes.c_int
-        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        user32.GetWindowRect.restype = wintypes.BOOL
-        found: list[int] = []
-        my_pid = os.getpid()
-
-        def _cb(hwnd, _lp):
-            try:
-                h = ctypes.c_void_p(int(hwnd)) if hwnd else None
-                if not h or not user32.IsWindowVisible(h):
-                    return True
-                n = user32.GetWindowTextLengthW(h)
-                if n <= 0:
-                    return True
-                buf = ctypes.create_unicode_buffer(n + 1)
-                user32.GetWindowTextW(h, buf, n + 1)
-                if buf.value != APP_TITLE:
-                    return True
-                pid = wintypes.DWORD(0)
-                user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-                if int(pid.value) != my_pid:
-                    return True
-                rect = wintypes.RECT()
-                if user32.GetWindowRect(h, ctypes.byref(rect)) and rect.right - rect.left > 300:
-                    found.append(int(hwnd))
-                    return False
-            except Exception:
-                pass
-            return True
-
-        user32.EnumWindows(enum_proc(_cb), 0)
-        return found[0] if found else 0
-    except Exception:
-        return 0
+    return _winapi.find_own_window(APP_TITLE)
 
 
 def _get_window_geom(hwnd: int) -> dict | None:
-    if sys.platform != "win32" or not hwnd:
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        user32.GetWindowRect.restype = wintypes.BOOL
-        r = wintypes.RECT()
-        hptr = ctypes.c_void_p(int(hwnd))
-        if not user32.GetWindowRect(hptr, ctypes.byref(r)):
-            return None
-        w, h = int(r.right - r.left), int(r.bottom - r.top)
-        if w < 200 or h < 200:
-            return None
-        # GetWindowRect 返回物理像素；pywebview 的 x/y/width/height 与 create_window 用逻辑像素，需按 DPI 折算
-        dpi = 96
-        try:
-            user32.GetDpiForWindow.argtypes = [wintypes.HWND]
-            user32.GetDpiForWindow.restype = wintypes.UINT
-            d = int(user32.GetDpiForWindow(hptr))
-            if d > 0:
-                dpi = d
-        except Exception:
-            pass
-        scale = dpi / 96.0 if dpi else 1.0
-        return {"x": int(round(r.left / scale)), "y": int(round(r.top / scale)),
-                "width": int(round(w / scale)), "height": int(round(h / scale))}
-    except Exception:
-        return None
+    return _winapi.get_window_geom(hwnd)
 
 
 def _set_window_topmost(hwnd: int, flag: bool) -> bool:
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                        ctypes.c_int, ctypes.c_int, wintypes.UINT]
-        user32.SetWindowPos.restype = wintypes.BOOL
-        bits = ctypes.sizeof(ctypes.c_void_p) * 8
-        insert = ctypes.c_void_p((-1 if flag else -2) & ((1 << bits) - 1))  # HWND_TOPMOST / HWND_NOTOPMOST
-        flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-        return bool(user32.SetWindowPos(ctypes.c_void_p(int(hwnd)), insert, 0, 0, 0, 0, flags))
-    except Exception:
-        log.debug("设置窗口置顶失败", exc_info=True)
-        return False
-
-
-_MINIMIZE_TO_TRAY = "最小化到托盘"
+    return _winapi.set_window_topmost(hwnd, flag)
 
 
 def _hide_window(hwnd: int) -> bool:
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-        user32.ShowWindow.restype = wintypes.BOOL
-        return bool(user32.ShowWindow(ctypes.c_void_p(int(hwnd)), 0))  # SW_HIDE
-    except Exception:
-        return False
+    return _winapi.hide_window(hwnd)
 
 
 def _post_close(hwnd: int) -> bool:
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-        user32.PostMessageW.restype = wintypes.BOOL
-        return bool(user32.PostMessageW(ctypes.c_void_p(int(hwnd)), 0x0010, 0, 0))  # WM_CLOSE
-    except Exception:
-        return False
+    return _winapi.post_close(hwnd)
+
+
+_MINIMIZE_TO_TRAY = "最小化到托盘"
 
 
 def _should_minimize_to_tray(settings: dict) -> bool:
@@ -292,135 +182,23 @@ def _single_instance_active(args) -> bool:
 
 
 def _create_named_mutex():
-    """返回 (handle, created, err)。create 失败时 handle 为 None。"""
-    if sys.platform != "win32":
-        return None, True, 0
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateMutexW.restype = wintypes.HANDLE
-    k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
-    handle = k32.CreateMutexW(None, False, _MUTEX_NAME)
-    err = ctypes.get_last_error()
-    if not handle:
-        return None, False, err
-    return handle, err != _ERROR_ALREADY_EXISTS, err
+    return _winapi.create_named_mutex(_MUTEX_NAME)
 
 
 def _close_handle(handle) -> None:
-    try:
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CloseHandle.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        k32.CloseHandle(handle)
-    except Exception:
-        pass
+    _winapi.close_handle(handle)
 
 
 def _process_exe_name(pid: int) -> str:
-    if sys.platform != "win32" or pid <= 0:
-        return ""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.OpenProcess.restype = wintypes.HANDLE
-        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-        k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-                                                   ctypes.POINTER(wintypes.DWORD)]
-        k32.CloseHandle.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return ""
-        try:
-            size = wintypes.DWORD(1024)
-            buf = ctypes.create_unicode_buffer(1024)
-            if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
-                return os.path.basename(buf.value)
-        finally:
-            k32.CloseHandle(h)
-    except Exception:
-        pass
-    return ""
+    return _winapi.process_exe_name(pid)
 
 
 def _find_app_window():
-    """查找标题为「调试工具」且进程为 UltimateToolWeb.exe 的可见窗口（排除自身）。"""
-    if sys.platform != "win32":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
-        user32.EnumWindows.restype = wintypes.BOOL
-        user32.IsWindowVisible.argtypes = [wintypes.HWND]
-        user32.IsWindowVisible.restype = wintypes.BOOL
-        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-        user32.GetWindowTextLengthW.restype = ctypes.c_int
-        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        user32.GetWindowTextW.restype = ctypes.c_int
-        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        found: list = []
-
-        def _cb(hwnd, _lparam):
-            try:
-                h = ctypes.c_void_p(int(hwnd)) if hwnd else None
-                if not h or not user32.IsWindowVisible(h):
-                    return True
-                n = user32.GetWindowTextLengthW(h)
-                if n <= 0:
-                    return True
-                buf = ctypes.create_unicode_buffer(n + 1)
-                user32.GetWindowTextW(h, buf, n + 1)
-                if buf.value != APP_TITLE:
-                    return True
-                pid = wintypes.DWORD(0)
-                user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-                cur_name = os.path.basename(sys.executable).lower()
-                if int(pid.value) != os.getpid() and cur_name and _process_exe_name(int(pid.value)).lower() == cur_name:
-                    found.append(int(hwnd))
-                    return False
-            except Exception:
-                pass
-            return True
-
-        cb = enum_proc(_cb)
-        user32.EnumWindows(cb, 0)
-        return found[0] if found else None
-    except Exception:
-        return None
+    return _winapi.find_app_window(APP_TITLE, os.path.basename(sys.executable).lower())
 
 
 def _focus_window(hwnd) -> bool:
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-        user32.ShowWindow.restype = wintypes.BOOL
-        user32.IsIconic.argtypes = [wintypes.HWND]
-        user32.IsIconic.restype = wintypes.BOOL
-        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-        user32.SetForegroundWindow.restype = wintypes.BOOL
-        h = ctypes.c_void_p(int(hwnd))
-        user32.ShowWindow(h, 9 if user32.IsIconic(h) else 5)  # SW_RESTORE / SW_SHOW
-        if not user32.SetForegroundWindow(h):
-            try:
-                user32.SwitchToThisWindow.argtypes = [wintypes.HWND, wintypes.BOOL]
-                user32.SwitchToThisWindow(h, True)
-            except Exception:
-                pass
-        return True
-    except Exception:
-        return False
+    return _winapi.focus_window(hwnd)
 
 
 def _acquire_single_instance(wait_seconds: float = 5.0):

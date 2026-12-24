@@ -10,11 +10,12 @@ E. 状态栏提示：修正 9 个页面的 hint 事件处理器的错误包装�
    「设置已保存」「已打开运行日志」「正在检查更新…」等提示（原版恒定显示「切换到 xx」）。
 F. 场景编排：「···」菜单里置灰项补充悬停原因（先运行/先选中/无步骤）。
 G. 轻提示 toast 停留时间 2600ms → 3200ms，便于看清。
-H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.18。
+H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.19。
 I. SFTP 下载统一：去掉 showSaveFilePicker（小文件内存流式 + 大文件浏览器下载两套路径），
    所有文件统一走 <a download> → WebView2 系统另存为；提示文案同步调整。
 J. index.html：引入 assets/utw-v115-fix.js（设置页「备份数据库」按钮、官网打开失败提示）与
-   assets/utw-v116-fix.js（日志说明文案、关闭行为移除未实现的「最小化到托盘」）。
+   assets/utw-ui-fix.js（原 utw-v116-fix.js：日志说明文案、恢复「最小化到托盘」选项与说明；
+   v1.1.19 起统一命名为 utw-ui-fix.js，旧标签会自动迁移）。
 
 用法：python scripts/patch_frontend.py [dist_dir]
 默认 dist_dir = frontend/v1.1.9-dist
@@ -83,12 +84,12 @@ NEW_F = (
     'title:!n.steps.length?"当前没有可导出的步骤":"",action:ce}'
 )
 
-# ---------- H. 版本号字面量 1.1.17 → 1.1.18 ----------
-MARK_H = '"桌面版 · v1.1.18"'
-OLD_H1 = 'local_version:"1.1.17"'
-NEW_H1 = 'local_version:"1.1.18"'
-OLD_H2 = '"桌面版 · v1.1.17"'
-NEW_H2 = '"桌面版 · v1.1.18"'
+# ---------- H. 版本号字面量 1.1.18 → 1.1.19 ----------
+MARK_H = '"桌面版 · v1.1.19"'
+OLD_H1 = 'local_version:"1.1.18"'
+NEW_H1 = 'local_version:"1.1.19"'
+OLD_H2 = '"桌面版 · v1.1.18"'
+NEW_H2 = '"桌面版 · v1.1.19"'
 
 # ---------- G. toast 停留时间 ----------
 MARK_G = "M.value.filter(X=>X.id!==ne)},3200)"
@@ -124,7 +125,7 @@ NEW_K = ('function y(){if(o)try{fetch("/api/window/always-on-top",{method:"POST"
 SCRIPT_TAGS = (
     ("utw-settings-fix.js", '    <script src="/assets/utw-settings-fix.js" defer></script>'),
     ("utw-v115-fix.js", '    <script src="/assets/utw-v115-fix.js" defer></script>'),
-    ("utw-v116-fix.js", '    <script src="/assets/utw-v116-fix.js" defer></script>'),
+    ("utw-ui-fix.js", '    <script src="/assets/utw-ui-fix.js" defer></script>'),
 )
 
 
@@ -192,7 +193,7 @@ def apply_js(s: str) -> tuple[str, list[str]]:
         msgs.append("H 版本号字面量: 已是补丁版本，跳过")
     elif s.count(OLD_H1) == 1 and s.count(OLD_H2) == 1:
         s = s.replace(OLD_H1, NEW_H1).replace(OLD_H2, NEW_H2)
-        msgs.append("H 版本号字面量: 1.1.17 → 1.1.18（侧栏页脚 + 设置页默认 local_version）")
+        msgs.append("H 版本号字面量: 1.1.18 → 1.1.19（侧栏页脚 + 设置页默认 local_version）")
     else:
         raise SystemExit(
             f"[H] 未找到唯一的补丁锚点（local_version={s.count(OLD_H1)} footer={s.count(OLD_H2)}），前端产物版本不符"
@@ -243,6 +244,10 @@ def apply_js(s: str) -> tuple[str, list[str]]:
 def patch_html() -> list[str]:
     s = HTML.read_text(encoding="utf-8")
     msgs: list[str] = []
+    # 旧版补丁脚本名迁移（v1.1.19：utw-v116-fix.js → utw-ui-fix.js）
+    if "utw-v116-fix.js" in s and "utw-ui-fix.js" not in s:
+        s = s.replace("utw-v116-fix.js", "utw-ui-fix.js")
+        msgs.append("index.html: 已将旧标签 utw-v116-fix.js 迁移为 utw-ui-fix.js")
     for name, tag in SCRIPT_TAGS:
         if name in s:
             msgs.append(f"index.html: {name} 已引入，跳过")

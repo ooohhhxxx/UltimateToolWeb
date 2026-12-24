@@ -32,12 +32,13 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.18/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.19/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.18：统一只读模式语义（拦截 SSH 执行命令与 HTTP 非只读请求，放行纯读取的 SFTP 打包下载）；"
-    "备份导入改为单事务原子回滚；旧数据迁移失败写入日志；托盘在资源管理器重启后自动恢复图标；修正连接记录错误文案。"
+    "v1.1.19：工程化整理——拆分 desktop/ssh 热点模块（Win32 窗口与互斥量独立为 winapi.py，SFTP 操作为 sftp_ops.py 混入类）；"
+    "前端补充脚本统一命名 utw-ui-fix.js 并修正补丁文档；UI 自动化测试迁入仓库 tests/ui 并接入 CI；版本检查探针改为强断言；"
+    "补充代码签名与更新签名评估。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。

@@ -1,0 +1,9 @@
+{
+  "name": "ultimatetoolweb-ui-tests",
+  "private": true,
+  "version": "1.1.19",
+  "description": "UltimateToolWeb UI regression tests (Playwright via CDP against real WebView2 window)",
+  "dependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

@@ -1,6 +1,8 @@
-# UltimateToolWeb — 调试工具（v1.1.18 只读模式与数据安全修复版）
+# UltimateToolWeb — 调试工具（v1.1.19 工程化整理版）
 
-> **当前发布版本：v1.1.18**（2026-12-24，只读模式与数据安全修复版：统一只读模式语义——拦截 SSH 执行命令与 HTTP 非只读请求、放行纯读取的 SFTP 打包下载；备份导入改为单事务原子回滚；旧数据迁移失败写入告警日志；系统托盘在资源管理器重启后自动恢复图标；修正连接记录错误提示文案）。
+> **当前发布版本：v1.1.19**（2026-12-24，工程化整理版：拆分 `desktop.py` 与 `ssh.py` 热点——Win32 窗口/互斥量独立为 `app/winapi.py`，SFTP 操作拆为 `app/services/sftp_ops.py` 混入类；前端补充脚本统一命名为 `utw-ui-fix.js` 并修正补丁文档；UI 自动化测试与模拟对端迁入仓库 `tests/ui` 并接入 GitHub Actions CI（后端 pytest + 语法/版本一致性检查）；版本检查探针改为强断言；新增 `SECURITY.md` 代码签名与更新签名评估）。
+>
+> **v1.1.18**（2026-12-24，只读模式与数据安全修复版：统一只读模式语义——拦截 SSH 执行命令与 HTTP 非只读请求、放行纯读取的 SFTP 打包下载；备份导入改为单事务原子回滚；旧数据迁移失败写入告警日志；系统托盘在资源管理器重启后自动恢复图标；修正连接记录错误提示文案）。
 >
 > **v1.1.17**（2026-12-23，系统托盘与窗口行为完善版：实现真正的系统托盘——关闭窗口选择「最小化到托盘」后隐藏到托盘，单击图标恢复窗口、右键菜单可显示主窗口或退出程序；重复启动时能唤醒托盘中的已有窗口；「关闭窗口时」恢复两个选项并保留「直接退出」）。
 >
@@ -52,7 +54,7 @@ UltimateToolWeb/
       store.py               SQLite 存储层（kv / records / kb_custom / scenarios / http_history / scenario_runs / audit_logs）+ 默认设置
       data/                  内置数据：kb_builtin.json（13 条知识库）、http_templates.json（4 个 RCS 模板）
       services/              audit / ssh / modbus / s7 / serial_service / kb / http_client / scenario / update
-    tests/                   pytest（51 项，含接口契约 / 功能 / SQLite 存储 / v1.1.15~v1.1.18 新能力，全部用假客户端或本地 mock，不依赖真实设备）
+    tests/                   pytest（55 项，含接口契约 / 功能 / SQLite 存储 / v1.1.15~v1.1.19 新能力，全部用假客户端或本地 mock，不依赖真实设备）
   frontend/
     v1.1.9-dist/             原版 v1.1.9 前端构建产物（发布默认使用）
     src/                     自研 Vue3 界面（可选，默认不构建）

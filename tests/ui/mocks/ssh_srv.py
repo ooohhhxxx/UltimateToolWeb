@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+"""本地 SSH/SFTP 测试服务（paramiko）：账号 test / test123，端口 2222。
+
+仅用于本机自动化验证，支持：密码认证、exec、交互 shell、SFTP 文件操作。
+SFTP 根目录：./sftp_root（随脚本自动初始化）。
+"""
+import os
+import posixpath
+import shutil
+import socket
+import subprocess
+import threading
+import time
+
+import paramiko
+from paramiko import (
+    AUTH_FAILED,
+    AUTH_SUCCESSFUL,
+    OPEN_SUCCEEDED,
+    SFTP_FAILURE,
+    SFTP_NO_SUCH_FILE,
+    SFTP_OK,
+    SFTP_PERMISSION_DENIED,
+    SFTPAttributes,
+    SFTPHandle,
+    SFTPServer,
+    SFTPServerInterface,
+)
+
+HOST, PORT = "127.0.0.1", 2222
+USER, PASSWORD = "test", "test123"
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "sftp_root"))
+
+
+def _init_root():
+    # 每次启动重置为固定夹具，避免上次测试残留目录影响用例
+    shutil.rmtree(ROOT, ignore_errors=True)
+    os.makedirs(os.path.join(ROOT, "docs"), exist_ok=True)
+    with open(os.path.join(ROOT, "hello.txt"), "w", encoding="utf-8") as f:
+        f.write("hello from utw mock ssh server\n")
+    with open(os.path.join(ROOT, "docs", "readme.md"), "w", encoding="utf-8") as f:
+        f.write("# 文档\n初始内容\n")
+
+
+def _local(remote: str) -> str:
+    p = posixpath.normpath("/" + (remote or "/"))
+    local = os.path.abspath(os.path.join(ROOT, p.lstrip("/")))
+    if local != ROOT and not local.startswith(ROOT + os.sep):
+        raise PermissionError("outside root")
+    return local
+
+
+class _Handle(SFTPHandle):
+    def __init__(self, path, flags, mode):
+        super().__init__(flags)
+        self.path = path
+        if flags & os.O_RDWR:
+            fmode = "r+b" if os.path.exists(path) else "w+b"
+        elif flags & os.O_WRONLY:
+            if flags & os.O_APPEND:
+                fmode = "ab"
+            else:
+                fmode = "wb"
+        else:
+            fmode = "rb"
+        if (flags & os.O_CREAT) and not os.path.exists(path):
+            fmode = fmode.replace("r", "w")
+        self.f = open(path, fmode)
+        if (flags & os.O_CREAT) and mode:
+            try:
+                os.chmod(path, mode & 0o777)
+            except OSError:
+                pass
+
+    def read(self, offset, length):
+        try:
+            self.f.seek(offset)
+            return self.f.read(length)
+        except OSError:
+            return SFTP_FAILURE
+
+    def write(self, offset, data):
+        try:
+            self.f.seek(offset)
+            self.f.write(data)
+            self.f.flush()
+            return SFTP_OK
+        except OSError:
+            return SFTP_FAILURE
+
+    def stat(self):
+        try:
+            return SFTPAttributes.from_stat(os.stat(self.path), self.path)
+        except OSError:
+            return SFTP_NO_SUCH_FILE
+
+    def chattr(self, attr):
+        try:
+            if attr.st_mode is not None:
+                os.chmod(self.path, attr.st_mode & 0o777)
+            return SFTP_OK
+        except OSError:
+            return SFTP_FAILURE
+
+    def close(self):
+        try:
+            self.f.close()
+        except OSError:
+            pass
+
+
+class StubSFTPServer(SFTPServerInterface):
+    def _attrs(self, name, path):
+        st = os.stat(path)
+        a = SFTPAttributes.from_stat(st, name)
+        return a
+
+    def list_folder(self, path):
+        try:
+            local = _local(path)
+            out = []
+            for n in os.listdir(local):
+                out.append(self._attrs(n, os.path.join(local, n)))
+            return out
+        except FileNotFoundError:
+            return SFTP_NO_SUCH_FILE
+        except PermissionError:
+            return SFTP_PERMISSION_DENIED
+        except OSError:
+            return SFTP_FAILURE
+
+    def stat(self, path):
+        try:
+            return SFTPAttributes.from_stat(os.stat(_local(path)))
+        except FileNotFoundError:
+            return SFTP_NO_SUCH_FILE
+        except OSError:
+            return SFTP_FAILURE
+
+    def lstat(self, path):
+        try:
+            return SFTPAttributes.from_stat(os.lstat(_local(path)))
+        except FileNotFoundError:
+            return SFTP_NO_SUCH_FILE
+        except OSError:
+            return SFTP_FAILURE
+
+    def open(self, path, flags, attr):
+        try:
+            local = _local(path)
+            mode = getattr(attr, "st_mode", None) or 0o644
+            h = _Handle(local, flags, mode)
+            h.filename = path
+            return h
+        except FileNotFoundError:
+            return SFTP_NO_SUCH_FILE
+        except PermissionError:
+            return SFTP_PERMISSION_DENIED
+        except OSError:
+            return SFTP_FAILURE
+
+    def remove(self, path):
+        try:
+            os.remove(_local(path))
+            return SFTP_OK
+        except FileNotFoundError:
+            return SFTP_NO_SUCH_FILE
+        except OSError:
+            return SFTP_FAILURE
+
+    def rename(self, oldpath, newpath):
+        try:
+            os.replace(_local(oldpath), _local(newpath))
+            return SFTP_OK
+        except FileNotFoundError:
+            return SFTP_NO_SUCH_FILE
+        except OSError:
+            return SFTP_FAILURE
+
+    def posix_rename(self, oldpath, newpath):
+        return self.rename(oldpath, newpath)
+
+    def mkdir(self, path, attr):
+        try:
+            os.mkdir(_local(path))
+            return SFTP_OK
+        except FileExistsError:
+            return SFTP_FAILURE
+        except OSError:
+            return SFTP_PERMISSION_DENIED
+
+    def rmdir(self, path):
+        try:
+            os.rmdir(_local(path))
+            return SFTP_OK
+        except OSError:
+            return SFTP_FAILURE
+
+    def chattr(self, path, attr):
+        try:
+            local = _local(path)
+            if attr.st_mode is not None:
+                os.chmod(local, attr.st_mode & 0o777)
+            return SFTP_OK
+        except OSError:
+            return SFTP_FAILURE
+
+    def canonicalize(self, path):
+        if not path:
+            return "/"
+        return posixpath.normpath("/" + path.lstrip("/"))
+
+
+class Server(paramiko.ServerInterface):
+    def __init__(self):
+        self.event = threading.Event()
+
+    def check_auth_password(self, username, password):
+        if username == USER and password == PASSWORD:
+            return AUTH_SUCCESSFUL
+        return AUTH_FAILED
+
+    def get_allowed_auths(self, username):
+        return "password"
+
+    def check_channel_request(self, kind, chanid):
+        return OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+    def check_channel_exec_request(self, channel, command):
+        threading.Thread(target=self._exec, args=(channel, command), daemon=True).start()
+        return True
+
+    def _exec(self, chan, command):
+        try:
+            cmd = command.decode("utf-8", "replace")
+            r = subprocess.run(cmd, shell=True, capture_output=True, timeout=20, cwd=ROOT)
+            if r.stdout:
+                chan.sendall(r.stdout)
+            if r.stderr:
+                chan.sendall(r.stderr)
+            chan.send_exit_status(r.returncode)
+        except Exception as e:  # noqa: BLE001
+            try:
+                chan.sendall(f"error: {e}\n".encode())
+                chan.send_exit_status(1)
+            except Exception:
+                pass
+        finally:
+            try:
+                chan.close()
+            except Exception:
+                pass
+
+    def check_channel_pty_request(self, channel, term, width, height, pixelwidth, pixelheight, modes):
+        return True
+
+    def check_channel_shell_request(self, channel):
+        threading.Thread(target=self._shell, args=(channel,), daemon=True).start()
+        return True
+
+    def _shell(self, chan):
+        prompt = b"test@utw-mock:~$ "
+        buf = b""
+        chan.sendall(b"Welcome to utw mock ssh server\r\n" + prompt)
+        try:
+            while True:
+                data = chan.recv(1024)
+                if not data:
+                    break
+                for b in data:
+                    ch = bytes([b])
+                    if ch == b"\r" or ch == b"\n":
+                        chan.sendall(b"\r\n")
+                        cmd = buf.decode("utf-8", "replace").strip()
+                        buf = b""
+                        if cmd in ("exit", "logout"):
+                            chan.sendall(b"bye\r\n")
+                            chan.close()
+                            return
+                        if cmd:
+                            try:
+                                r = subprocess.run(cmd, shell=True, capture_output=True, timeout=10, cwd=ROOT)
+                                out = (r.stdout or b"") + (r.stderr or b"")
+                                out = out.replace(b"\n", b"\r\n").replace(b"\r\r\n", b"\r\n")
+                                chan.sendall(out)
+                            except Exception as e:  # noqa: BLE001
+                                chan.sendall(f"error: {e}\r\n".encode())
+                        chan.sendall(prompt)
+                    elif ch in (b"\x7f", b"\x08"):
+                        if buf:
+                            buf = buf[:-1]
+                            chan.sendall(b"\x08 \x08")
+                    elif ch == b"\x03":
+                        buf = b""
+                        chan.sendall(b"^C\r\n" + prompt)
+                    else:
+                        buf += ch
+                        chan.sendall(ch)
+        except Exception:
+            pass
+        finally:
+            try:
+                chan.close()
+            except Exception:
+                pass
+
+
+def handle_client(conn):
+    transport = paramiko.Transport(conn)
+    transport.set_subsystem_handler("sftp", SFTPServer, StubSFTPServer)
+    transport.add_server_key(HOST_KEY)
+    transport.start_server(server=Server())
+    while transport.is_active():
+        time.sleep(0.3)
+
+
+def main():
+    _init_root()
+    global HOST_KEY
+    HOST_KEY = paramiko.RSAKey.generate(2048)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((HOST, PORT))
+    srv.listen(20)
+    print(f"ssh/sftp mock on {HOST}:{PORT} user={USER} pass={PASSWORD} root={ROOT}", flush=True)
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=handle_client, args=(conn,), daemon=True).start()
+
+
+HOST_KEY = None
+
+if __name__ == "__main__":
+    main()

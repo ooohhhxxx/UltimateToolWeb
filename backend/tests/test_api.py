@@ -128,7 +128,7 @@ def fake_session(client):
 
 def test_health_and_settings_contract(client):
     r = client.get("/api/health").json()
-    assert r["ok"] is True and r["version"] == "1.1.18"
+    assert r["ok"] is True and r["version"] == "1.1.19"
     assert set(r) == {"ok", "version", "ssh_sessions", "modbus", "s7", "serial", "ws_dropped"}
 
     s = client.get("/api/settings").json()
@@ -166,7 +166,7 @@ def test_records_crud_redaction_and_import(client):
     assert len(listed) == 1 and "password" not in listed[0]
 
     exported = client.get("/api/records/export").json()
-    assert exported["app"] == "调试工具" and exported["version"] == "1.1.18"
+    assert exported["app"] == "调试工具" and exported["version"] == "1.1.19"
     assert "exported_at" in exported and "password" not in exported["records"][0]
 
     imp = client.post("/api/records/import", json={"records": [
@@ -267,7 +267,7 @@ def test_readonly_audit_and_stats(client, fake_session):
     r = client.post("/api/sftp/write-text", json={"session_id": sid, "path": "/tmp/a.txt", "text": "x"})
     assert r.status_code == 400
 
-    # v1.1.18 只读模式语义统一：拦截 SSH 执行命令与 HTTP 非只读方法；放行纯读取的打包下载
+    # v1.1.19 只读模式语义统一：拦截 SSH 执行命令与 HTTP 非只读方法；放行纯读取的打包下载
     fake_session.client = object()  # 只读拦截发生在真正使用 client 之前
     try:
         r = client.post("/api/ssh/exec", json={"session_id": sid, "cmd": "rm -rf /tmp/x", "timeout": 3})
@@ -330,7 +330,7 @@ def test_backup_export_import(client):
     store.set_http_form({"url": "http://example/api", "method": "POST"})
 
     b = client.get("/api/backup/export").json()
-    assert b["app"] == "调试工具" and b["version"] == "1.1.18" and "exported_at" in b
+    assert b["app"] == "调试工具" and b["version"] == "1.1.19" and "exported_at" in b
     assert set(b) == {"app", "version", "exported_at", "settings", "records", "http_form", "kb_custom",
                       "scenarios", "http_history", "scenario_runs", "audit_logs"}
     assert b["settings"]["autoSftp"] is False and "password" not in b["records"][0]
