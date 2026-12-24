@@ -32,12 +32,12 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.17/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.18/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.17：实现真正的系统托盘：关闭窗口可最小化到托盘（单击托盘图标恢复，右键菜单显示主窗口/退出程序），"
-    "重复启动时自动唤醒托盘中的已有窗口；设置页恢复「最小化到托盘」关闭选项。"
+    "v1.1.18：统一只读模式语义（拦截 SSH 执行命令与 HTTP 非只读请求，放行纯读取的 SFTP 打包下载）；"
+    "备份导入改为单事务原子回滚；旧数据迁移失败写入日志；托盘在资源管理器重启后自动恢复图标；修正连接记录错误文案。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。

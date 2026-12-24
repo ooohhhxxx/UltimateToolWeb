@@ -183,7 +183,7 @@ async def records_connect(rid: str, request: Request, connect_id: str | None = N
     rows = store.records()
     rec = next((r for r in rows if r.get("id") == rid), None)
     if rec is None:
-        raise ApiError("'连接记录不存在'")
+        raise ApiError("连接记录不存在")
     body = await read_body(request)
     password = body.get("password") or secret.decrypt(rec.get("password") or "")
     key_path = body.get("key_path") if body.get("key_path") not in (None, "") else rec.get("key_path")
@@ -293,28 +293,31 @@ def backup_export():
 async def backup_import(request: Request):
     body = await read_body(request)
     settings_in = body.get("settings") if isinstance(body.get("settings"), dict) else None
-    if settings_in:
-        store.save_settings(settings_in)
     records_in = body.get("records") if isinstance(body.get("records"), list) else None
     added = skipped = 0
-    if records_in is not None:
-        added, skipped = _import_records(records_in)
     restored: dict = {}
     try:
-        if isinstance(body.get("http_form"), dict):
-            store.set_http_form(body["http_form"])
-            restored["http_form"] = len(store.http_form())
-        if isinstance(body.get("kb_custom"), list):
-            restored["kb_custom"] = len(store.save_kb_custom(body["kb_custom"]))
-        if isinstance(body.get("scenarios"), list):
-            restored["scenarios"] = len(store.save_scenarios(body["scenarios"]))
-        if isinstance(body.get("http_history"), list):
-            restored["http_history"] = len(store.save_http_history(body["http_history"]))
-        if isinstance(body.get("scenario_runs"), list):
-            restored["scenario_runs"] = len(store.save_scenario_runs(body["scenario_runs"]) or [])
-        if isinstance(body.get("audit_logs"), list):
-            restored["audit_logs"] = len(store.save_audit_logs(body["audit_logs"]) or [])
+        # 整次导入放进一个外层事务：任一环节失败全部回滚（v1.1.18）
+        with dbmod.database().transaction():
+            if settings_in:
+                store.save_settings(settings_in)
+            if records_in is not None:
+                added, skipped = _import_records(records_in)
+            if isinstance(body.get("http_form"), dict):
+                store.set_http_form(body["http_form"])
+                restored["http_form"] = len(store.http_form())
+            if isinstance(body.get("kb_custom"), list):
+                restored["kb_custom"] = len(store.save_kb_custom(body["kb_custom"]))
+            if isinstance(body.get("scenarios"), list):
+                restored["scenarios"] = len(store.save_scenarios(body["scenarios"]))
+            if isinstance(body.get("http_history"), list):
+                restored["http_history"] = len(store.save_http_history(body["http_history"]))
+            if isinstance(body.get("scenario_runs"), list):
+                restored["scenario_runs"] = len(store.save_scenario_runs(body["scenario_runs"]) or [])
+            if isinstance(body.get("audit_logs"), list):
+                restored["audit_logs"] = len(store.save_audit_logs(body["audit_logs"]) or [])
     except Exception as e:  # noqa: BLE001
+        log.warning("备份导入失败，已回滚：%s", e)
         raise ApiError(f"导入失败：{e}") from None
     res: dict = {"ok": True, "settings_applied": bool(settings_in),
                  "records_imported": added, "records_skipped": skipped}

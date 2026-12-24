@@ -71,6 +71,7 @@ class Database:
     def __init__(self, path: Path):
         self.path = Path(path)
         self._lock = threading.RLock()
+        self._tx_depth = 0  # 事务嵌套深度（外层 BEGIN IMMEDIATE，内层 SAVEPOINT）
         self.migrated = False  # 由 store 层在首次访问时设置（旧 JSON 迁移标记）
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10.0, isolation_level=None)
@@ -99,17 +100,40 @@ class Database:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Cursor]:
-        """显式事务（批量替换/迁移用），异常回滚。"""
+        """显式事务（批量替换/迁移/备份导入用），异常回滚。
+
+        支持嵌套：最外层使用 ``BEGIN IMMEDIATE``，内层自动改用 ``SAVEPOINT``，
+        这样上层可以把多个 store 写操作包成一个原子操作（v1.1.18）。
+        """
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE")
+            depth = self._tx_depth
+            sp = f"utw_sp_{depth}"
+            self._tx_depth += 1
             try:
-                yield cur
-                cur.execute("COMMIT")
-            except Exception:
-                cur.execute("ROLLBACK")
-                raise
+                if depth == 0:
+                    cur.execute("BEGIN IMMEDIATE")
+                else:
+                    cur.execute(f"SAVEPOINT {sp}")
+                try:
+                    yield cur
+                except BaseException:
+                    try:
+                        if depth == 0:
+                            cur.execute("ROLLBACK")
+                        else:
+                            cur.execute(f"ROLLBACK TO {sp}")
+                            cur.execute(f"RELEASE {sp}")
+                    except Exception:
+                        pass
+                    raise
+                else:
+                    if depth == 0:
+                        cur.execute("COMMIT")
+                    else:
+                        cur.execute(f"RELEASE {sp}")
             finally:
+                self._tx_depth = max(0, self._tx_depth - 1)
                 cur.close()
 
     def checkpoint(self) -> None:

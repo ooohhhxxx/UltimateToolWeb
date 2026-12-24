@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v1.1.17 新增能力测试：断点续传、更新源偏好、静默安装参数、整库备份、日志轮转、
+"""v1.1.18 新增能力测试：断点续传、更新源偏好、静默安装参数、整库备份、日志轮转、
 退出 checkpoint、单实例互斥量、外部链接接口、沙箱开关。"""
 from __future__ import annotations
 
@@ -156,7 +156,7 @@ def test_update_prefers_last_good_feed(client, monkeypatch):
 
     def fake(url, timeout=8.0):
         calls.append(url)
-        return {"version": "1.1.17", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]}
+        return {"version": "1.1.18", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]}
 
     monkeypatch.setattr(update_mod, "_fetch_json", fake)
     client.post("/api/update/check", json={})
@@ -170,7 +170,7 @@ def test_update_prefers_last_good_feed(client, monkeypatch):
         calls.append(url)
         if url == "http://b":
             raise RuntimeError("b down")
-        return {"version": "1.1.17", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]}
+        return {"version": "1.1.18", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]}
 
     calls.clear()
     monkeypatch.setattr(update_mod, "_fetch_json", fake2)

@@ -316,6 +316,9 @@ class SSHManager:
         cmd = str(cmd or "")
         if not cmd.strip():
             return {"status": 0, "out": "", "err": ""}
+        # 只读模式：SSH 命令可能修改远端文件/服务，统一拦截并记入审计（v1.1.18）
+        if audit.readonly():
+            audit.block_if_readonly("ssh", "exec", "SSH 执行命令", target=cmd[:200], host=sess.host_label())
         try:
             timeout = max(1.0, min(float(timeout or 15), 600.0))
         except (TypeError, ValueError):
@@ -785,9 +788,10 @@ class SSHManager:
         return {k: v for k, v in rec.items() if not k.startswith("_") and k != "ok"} | {"ok": True}
 
     def sftp_zip(self, sid: str, paths: list[str], archive_name: str = "download"):
-        """把远端文件/目录打包为 zip。返回 (临时文件对象, 文件数)：内容较多时自动落盘，避免整包驻留内存。"""
-        if audit.readonly():
-            audit.block_if_readonly("sftp", "download", "打包下载", target="打包请求")
+        """把远端文件/目录打包为 zip。返回 (临时文件对象, 文件数)：内容较多时自动落盘，避免整包驻留内存。
+
+        打包下载属于纯读取操作，只读模式下允许执行（v1.1.18 起不再误拦）。
+        """
         sess = self._sftp_of(sid)
         if not isinstance(paths, list) or not paths:
             raise ApiError("请选择要打包的文件")

@@ -163,7 +163,10 @@ def _add_history(rec: dict) -> None:
 
 
 def request(body: dict) -> dict:
-    """执行一次 HTTP 请求；返回原版契约结构（不抛业务异常，始终 200）。"""
+    """执行一次 HTTP 请求；返回原版契约结构（不抛业务异常，始终 200）。
+
+    例外：只读模式下非 GET/HEAD/OPTIONS 请求会抛 ApiError（400），由全局异常处理器返回 {"error": ...}。
+    """
     body = body if isinstance(body, dict) else {}
     method = str(body.get("method") or "GET").upper()
     if method not in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
@@ -217,6 +220,10 @@ def request(body: dict) -> dict:
         sp = None
     if not sp or sp.scheme.lower() not in ("http", "https") or not sp.hostname:
         return _fail("URL 必须是 http:// 或 https:// 且包含主机名")
+
+    # 只读模式：HTTP 非只读方法可能修改远端资源，统一拦截并记入审计（v1.1.18）
+    if method not in ("GET", "HEAD", "OPTIONS"):
+        audit.block_if_readonly("http", f"http_{method.lower()}", f"HTTP {method} 请求", target=url)
 
     # request-id
     request_id = ""

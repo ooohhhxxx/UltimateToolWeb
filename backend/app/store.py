@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import threading
 import time
@@ -18,6 +19,9 @@ from typing import Any, Callable
 
 from . import db
 from .paths import data_dir
+
+log = logging.getLogger("utw.store")
+_MIGRATE_LOCK = threading.RLock()
 
 MAX_AUDIT_LOGS = 5000
 MAX_SCENARIO_RUNS = 100
@@ -212,12 +216,16 @@ def _migrate_legacy(d: "db.Database") -> None:
 def _get_db() -> "db.Database":
     d = db.database()
     if not d.migrated:
-        d.migrated = True
-        try:
-            _migrate_legacy(d)
-        except Exception:
-            # 迁移出现异常也不阻塞启动；原文件保留未改名，可下次排查
-            pass
+        with _MIGRATE_LOCK:
+            if not d.migrated:
+                try:
+                    _migrate_legacy(d)
+                except Exception:
+                    # 迁移失败不阻塞启动：记录完整堆栈便于排查；原文件保留未改名，
+                    # 本进程内不再重复尝试，下次启动新连接会自动重试（v1.1.18）
+                    log.warning("旧版 JSON/JSONL 数据迁移失败，原文件已保留，下次启动将重试", exc_info=True)
+                finally:
+                    d.migrated = True
     return d
 
 

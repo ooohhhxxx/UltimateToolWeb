@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v1.1.17 新增能力测试：系统托盘与「关闭窗口时」行为。"""
+"""v1.1.18 新增能力测试：系统托盘与「关闭窗口时」行为。"""
 import ctypes
 import sys
 import time

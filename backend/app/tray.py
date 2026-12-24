@@ -38,6 +38,7 @@ LR_LOADFROMFILE, LR_DEFAULTSIZE = 0x10, 0x40
 IDI_APPLICATION = 32512
 HWND_BROADCAST = 0xFFFF
 RESTORE_MESSAGE_NAME = "UltimateToolWeb_RestoreMainWindow_v1"
+TASKBAR_CREATED_MESSAGE = "TaskbarCreated"
 _ICON_UID = 1
 
 LRESULT = ctypes.c_ssize_t
@@ -133,6 +134,8 @@ class TrayIcon:
         self._hicon = 0
         self._icon_owned = False
         self._restore_msg = 0
+        self._taskbar_msg = 0
+        self._want_visible = False
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
         self._lock = threading.RLock()
@@ -170,8 +173,10 @@ class TrayIcon:
                         log.warning("添加托盘图标失败（错误码 %s）", ctypes.get_last_error())
                         return False
                     self._visible = True
+                    self._want_visible = True
                     # 确保再次隐藏时可收到鼠标消息/支持气泡
                     return True
+                self._want_visible = True
                 self._shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
                 return True
         except Exception:
@@ -194,6 +199,7 @@ class TrayIcon:
                     nid.uID = _ICON_UID
                     self._shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
                     self._visible = False
+                self._want_visible = False
         except Exception:
             pass
 
@@ -278,6 +284,7 @@ class TrayIcon:
             u = self._user32
             self._hmod = int(self._k32.GetModuleHandleW(None) or 0)
             self._restore_msg = int(u.RegisterWindowMessageW(RESTORE_MESSAGE_NAME) or 0)
+            self._taskbar_msg = int(u.RegisterWindowMessageW(TASKBAR_CREATED_MESSAGE) or 0)
             self._hicon = self._load_icon()
             self._wndproc = WNDPROC(self._wndproc_impl)
             wc = WNDCLASSW()
@@ -422,6 +429,18 @@ class TrayIcon:
                 return 0
             if self._restore_msg and msg == self._restore_msg:
                 self._do_show()
+                return 0
+            if self._taskbar_msg and msg == self._taskbar_msg:
+                # Explorer 重启后托盘区重建：若当前应显示图标则重新注册（v1.1.18）
+                if self._want_visible:
+                    try:
+                        with self._lock:
+                            self._visible = False
+                            nid = self._build_nid(balloon=False)
+                            if self._shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
+                                self._visible = True
+                    except Exception:
+                        log.debug("任务栏重建后恢复托盘图标失败", exc_info=True)
                 return 0
             if msg == WM_COMMAND:
                 cmd = int(wparam) & 0xFFFF
