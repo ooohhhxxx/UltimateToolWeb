@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import codecs
 import queue
 import threading
@@ -21,6 +22,31 @@ from . import audit
 PARITIES = ("N", "E", "O", "M", "S")
 BYTESIZES = (5, 6, 7, 8)
 STOPBITS = (1, 1.5, 2)
+
+
+class AsyncSub:
+    """WebSocket 等 asyncio 消费者的订阅句柄：读线程通过 call_soon_threadsafe 投递到 aq。"""
+
+    __slots__ = ("loop", "queue")
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, maxsize: int = 1024):
+        self.loop = loop
+        self.queue: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
+
+
+def _offer_async(aq: asyncio.Queue, item) -> None:
+    """在事件循环线程里入队；队列满时丢弃最旧一条（实时串口流宁可丢旧数据也不阻塞读线程）。"""
+    try:
+        aq.put_nowait(item)
+    except asyncio.QueueFull:
+        try:
+            aq.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            aq.put_nowait(item)
+        except asyncio.QueueFull:
+            pass
 
 
 class SerialManager:
@@ -160,6 +186,13 @@ class SerialManager:
         with self._lock:
             subs = list(self._subs)
         for q in subs:
+            if isinstance(q, AsyncSub):
+                # 读线程 → 事件循环线程；loop 已关闭（连接刚断开）时忽略
+                try:
+                    q.loop.call_soon_threadsafe(_offer_async, q.queue, item)
+                except RuntimeError:
+                    pass
+                continue
             try:
                 q.put_nowait(item)
             except queue.Full:
@@ -297,6 +330,18 @@ class SerialManager:
         with self._lock:
             if q in self._subs:
                 self._subs.remove(q)
+
+    def subscribe_async(self, loop: asyncio.AbstractEventLoop, maxsize: int = 1024) -> AsyncSub:
+        """注册 asyncio.Queue 订阅（v1.1.20）：WS 用 await queue.get() 直达，不再每 0.5s 轮询线程。"""
+        sub = AsyncSub(loop, maxsize)
+        with self._lock:
+            self._subs.append(sub)
+        return sub
+
+    def unsubscribe_async(self, sub: AsyncSub) -> None:
+        with self._lock:
+            if sub in self._subs:
+                self._subs.remove(sub)
 
 
 manager = SerialManager()

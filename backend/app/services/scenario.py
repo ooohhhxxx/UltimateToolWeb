@@ -13,6 +13,19 @@
 - GET  /api/scenario/runs?limit → {"runs":[摘要]}
 - GET  /api/scenario/runs/{id} → 运行详情（steps 带 run_id）
 - GET  /api/scenario/runs/{id}/report → {"markdown", "filename"}
+
+v1.1.20 扩展（向后兼容，旧字段语义不变）：
+- GET  /api/scenario/{id}/export → {"schema":"utw.scenario/1", exported_at, name, description,
+                                     steps, dataset, secrets_removed}
+  导出前递归清空步骤参数与变量集中的敏感键（password / token / authorization 等），并置 secrets_removed。
+- POST /api/scenario/import 请求体 {"data"|"packages": 包或包数组, "policy":"rename|overwrite|skip"}
+  → {"ok", policy, created, updated, skipped, failed, invalid_steps, items}
+  非法步骤丢弃并计数；单次 store.save_scenarios 落库（内含事务，失败整体回滚）。
+- POST /api/scenario/run 新增可选字段：
+    mode: "single" | "batch"   batch 用变量集 dataset 逐组串行执行
+    loop: {"times": N, "interval_ms": M, "stop_on_fail": true}  N=0 表示持续到停止/失败
+  批量/循环总计最多 MAX_EXECUTIONS 次执行；一个 run 记录内，steps 仅保留「当前/最后一次执行」的步骤明细，
+  各次执行汇总在 items[]，避免记录体积随轮次线性膨胀。
 """
 from __future__ import annotations
 
@@ -33,6 +46,18 @@ from .ssh import manager as ssh
 MAX_STEPS = 50
 MAX_RUNS_KEPT = 100
 VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# 批量/循环上限：既约束单次请求，也约束「持续运行」在无人干预时的资源占用
+MAX_EXECUTIONS = 500
+MAX_DATASET_GROUPS = 100
+MAX_IMPORT_PACKAGES = 200
+MAX_LOOP_INTERVAL_MS = 3_600_000
+SCHEMA_ID = "utw.scenario/1"
+# 导出/汇总时脱敏的键名特征（匹配 params / headers / 变量集里的键）
+SECRET_KEY_RE = re.compile(
+    r"(password|passwd|passphrase|pwd|secret|token|authorization|cookie|api[_-]?key|private[_-]?key|credential)",
+    re.I,
+)
 
 TYPES: list[dict] = [
     {"key": "ssh_exec", "label": "SSH 执行命令", "protocol": "ssh", "write": False},
@@ -219,6 +244,90 @@ def _norm_step(raw: dict, idx: int = 0) -> dict | None:
     }
 
 
+def _scrub_secrets(obj) -> bool:
+    """递归清空敏感键的值（原地修改），返回是否发生过改动。
+
+    仅做「尽力而为」的键名匹配：用于避免分享场景包时带出 Authorization/令牌类的值；
+    正文（如 HTTP body、命令字符串）里的凭据无法可靠识别，需要在导出提示里由用户自查。
+    """
+    changed = False
+    if isinstance(obj, dict):
+        for k in list(obj.keys()):
+            if isinstance(k, str) and SECRET_KEY_RE.search(k) and not isinstance(obj[k], (dict, list)):
+                if obj[k] not in ("", None):
+                    obj[k] = ""
+                    changed = True
+            elif _scrub_secrets(obj[k]):
+                changed = True
+    elif isinstance(obj, list):
+        for item in obj:
+            if _scrub_secrets(item):
+                changed = True
+    return changed
+
+
+def _norm_dataset(raw) -> list[dict]:
+    """变量集归一化：每组是一个 {变量名: 标量} 的 dict；非法键/值静默丢弃，最多 MAX_DATASET_GROUPS 组。"""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    for grp in raw:
+        if len(out) >= MAX_DATASET_GROUPS:
+            break
+        if not isinstance(grp, dict):
+            continue
+        clean: dict = {}
+        for k, v in grp.items():
+            key = str(k or "").strip()
+            if not VAR_NAME_RE.match(key):
+                continue
+            if isinstance(v, (dict, list)):
+                continue
+            if v is None:
+                clean[key] = ""
+            elif isinstance(v, (bool, int, float)):
+                clean[key] = v
+            else:
+                clean[key] = str(v)[:2000]
+        out.append(clean)
+    return out
+
+
+def _norm_loop(raw) -> dict | None:
+    """循环参数归一化。未传 loop 返回 None（单次执行）；times=0 表示持续运行直到停止/失败。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ApiError("loop 参数格式不正确")
+    has_times = "times" in raw and raw.get("times") not in (None, "")
+    try:
+        times = int(raw.get("times") if has_times else 1)
+    except (TypeError, ValueError):
+        raise ApiError("循环次数必须是整数") from None
+    if times < 0:
+        raise ApiError("循环次数不能为负数（0 表示持续运行）")
+    if times > MAX_EXECUTIONS:
+        raise ApiError(f"循环次数不能超过 {MAX_EXECUTIONS}")
+    try:
+        interval_ms = int(raw.get("interval_ms") or 0)
+    except (TypeError, ValueError):
+        raise ApiError("循环间隔必须是整数（毫秒）") from None
+    interval_ms = max(0, min(interval_ms, MAX_LOOP_INTERVAL_MS))
+    return {"times": times, "interval_ms": interval_ms, "stop_on_fail": bool(raw.get("stop_on_fail", True))}
+
+
+def _mask_vars(variables: dict) -> dict:
+    """运行记录里保存的变量值脱敏副本（敏感键显示为 ***，长字符串截断）。"""
+    out: dict = {}
+    for k, v in (variables or {}).items():
+        if SECRET_KEY_RE.search(str(k)):
+            out[str(k)] = "***"
+        else:
+            s = str(v)
+            out[str(k)] = s if len(s) <= 200 else s[:199] + "…"
+    return out
+
+
 class ScenarioManager:
     def __init__(self):
         self._lock = threading.RLock()
@@ -283,6 +392,8 @@ class ScenarioManager:
             if st is None:
                 raise ApiError(f"第 {i + 1} 步的步骤类型不支持：{(r or {}).get('type') if isinstance(r, dict) else ''}")
             steps.append(st)
+        if "dataset" in body and body.get("dataset") is not None and not isinstance(body.get("dataset"), list):
+            raise ApiError("dataset 必须是数组（每个元素是一组变量）")
         with self._lock:
             rows = store.scenarios()
             sid = str(body.get("id") or "").strip()
@@ -298,6 +409,11 @@ class ScenarioManager:
                 "steps": steps,
                 "updated": time.time(),
             })
+            # 未携带 dataset 字段时保留旧值（旧前端保存场景不会传这个字段）
+            if "dataset" in body:
+                rec["dataset"] = _norm_dataset(body.get("dataset"))
+            else:
+                rec.setdefault("dataset", [])
             store.save_scenarios(rows)
             return copy.deepcopy(rec)
 
@@ -309,6 +425,118 @@ class ScenarioManager:
                 return {"ok": False}
             store.save_scenarios(left)
             return {"ok": True}
+
+    # ---------- 导出 / 导入（v1.1.20） ----------
+    def export_scenario(self, sid: str) -> dict:
+        """导出单个场景为可分享的 JSON 包；敏感键值会被清空并标记 secrets_removed。"""
+        sc = self.get_scenario(sid)
+        steps = copy.deepcopy(sc.get("steps") or [])
+        dataset = copy.deepcopy(sc.get("dataset") or [])
+        removed = _scrub_secrets(steps)
+        if _scrub_secrets(dataset):
+            removed = True
+        return {
+            "schema": SCHEMA_ID,
+            "exported_at": time.time(),
+            "name": str(sc.get("name") or ""),
+            "description": str(sc.get("description") or ""),
+            "steps": steps,
+            "dataset": dataset,
+            "secrets_removed": bool(removed),
+        }
+
+    def import_scenarios(self, body: dict) -> dict:
+        """导入一个或多个场景包。非法步骤丢弃并计数；写库为单次 save_scenarios（事务原子）。"""
+        if not isinstance(body, dict):
+            raise ApiError("参数格式不正确")
+        policy = str(body.get("policy") or "rename").strip().lower()
+        if policy not in ("rename", "overwrite", "skip"):
+            raise ApiError("冲突策略只能是 rename / overwrite / skip")
+        raw = body.get("packages")
+        if raw is None:
+            raw = body.get("data")
+        if raw is None:
+            if "steps" in body and "name" in body:
+                raw = body  # 也接受直接 POST 单个场景包
+            else:
+                raise ApiError("缺少要导入的场景数据")
+        pkgs = raw if isinstance(raw, list) else [raw]
+        if not pkgs:
+            raise ApiError("没有可导入的场景")
+        if len(pkgs) > MAX_IMPORT_PACKAGES:
+            raise ApiError(f"单次最多导入 {MAX_IMPORT_PACKAGES} 个场景")
+
+        items: list[dict] = []
+        invalid_total = 0
+        created = updated = skipped = failed = 0
+        with self._lock:
+            rows = store.scenarios()
+            names = {str(s.get("name") or "").strip() for s in rows}
+            now = time.time()
+            for i, pkg in enumerate(pkgs):
+                if not isinstance(pkg, dict):
+                    failed += 1
+                    items.append({"index": i + 1, "name": "", "action": "failed", "error": "场景包格式不正确"})
+                    continue
+                name = str(pkg.get("name") or "").strip()[:200]
+                if not name:
+                    failed += 1
+                    items.append({"index": i + 1, "name": "", "action": "failed", "error": "场景名称不能为空"})
+                    continue
+                raw_steps = pkg.get("steps")
+                if not isinstance(raw_steps, list):
+                    failed += 1
+                    items.append({"index": i + 1, "name": name, "action": "failed", "error": "steps 必须是数组"})
+                    continue
+                steps: list[dict] = []
+                invalid = 0
+                for j, r in enumerate(raw_steps):
+                    st = _norm_step(r, j) if len(steps) < MAX_STEPS else None
+                    if st is None:
+                        invalid += 1
+                    else:
+                        steps.append(st)
+                invalid_total += invalid
+                if not steps:
+                    failed += 1
+                    items.append({"index": i + 1, "name": name, "action": "failed", "error": "没有有效步骤"})
+                    continue
+                desc = str(pkg.get("description") or "")[:1000]
+                ds = _norm_dataset(pkg.get("dataset"))
+                existing = next((s for s in rows if str(s.get("name") or "").strip() == name), None)
+                if existing is not None and policy == "skip":
+                    skipped += 1
+                    items.append({"index": i + 1, "name": name, "id": existing.get("id"),
+                                  "action": "skipped", "steps": len(steps), "invalid_steps": invalid})
+                    continue
+                if existing is not None and policy == "overwrite":
+                    existing.update({"name": name, "description": desc, "steps": steps,
+                                     "dataset": ds, "updated": now})
+                    updated += 1
+                    items.append({"index": i + 1, "name": name, "id": existing.get("id"),
+                                  "action": "updated", "steps": len(steps), "invalid_steps": invalid})
+                    continue
+                final = name
+                if final in names:
+                    base = name[:190]
+                    k = 1
+                    while True:
+                        cand = (base + ("（导入）" if k == 1 else f"（导入{k}）"))[:200]
+                        if cand not in names:
+                            final = cand
+                            break
+                        k += 1
+                rec = {"id": uuid.uuid4().hex[:10], "name": final, "description": desc,
+                       "steps": steps, "dataset": ds, "updated": now}
+                rows.append(rec)
+                names.add(final)
+                created += 1
+                items.append({"index": i + 1, "name": final, "id": rec["id"],
+                              "action": "created", "steps": len(steps), "invalid_steps": invalid})
+            if created or updated:
+                store.save_scenarios(rows)
+        return {"ok": True, "policy": policy, "created": created, "updated": updated,
+                "skipped": skipped, "failed": failed, "invalid_steps": invalid_total, "items": items}
 
     # ---------- 运行 ----------
     def run(self, body: dict) -> dict:
@@ -325,6 +553,26 @@ class ScenarioManager:
         enabled = [s for s in steps if s.get("enabled", True)]
         if not enabled:
             raise ApiError("没有可运行的场景内容")
+        # ---- v1.1.20：批量（数据驱动）与循环参数 ----
+        mode = str(body.get("mode") or "single").strip().lower()
+        if mode not in ("single", "batch"):
+            raise ApiError("运行模式只能是 single 或 batch")
+        raw_ds = body.get("dataset") if "dataset" in body else scenario.get("dataset")
+        dataset = _norm_dataset(raw_ds)
+        if mode == "batch" and not dataset:
+            raise ApiError("批量运行需要至少一组变量数据（dataset）")
+        loop = _norm_loop(body.get("loop"))
+        cases: list[dict | None] = dataset if mode == "batch" else [None]
+        if loop is None:
+            planned: int | None = len(cases)
+        elif loop["times"] == 0:
+            planned = None  # 持续运行，执行次数动态统计
+        else:
+            planned = loop["times"] * len(cases)
+        if planned is not None and planned > MAX_EXECUTIONS:
+            raise ApiError(f"计划执行 {planned} 次，超过上限 {MAX_EXECUTIONS} 次，请减少循环次数或数据组数")
+        # total 沿用旧契约：场景步骤总数（含被禁用的步骤，与 v1.1.19 的 total 语义一致）
+        total = len(steps) * (planned if planned is not None else 1)
         with self._lock:
             if self._running:
                 raise ApiError("已有场景在运行，请等待结束或先停止")
@@ -334,14 +582,20 @@ class ScenarioManager:
                 "id": rid, "scenario_id": sid,
                 "name": str(scenario.get("name") or "临时场景"),
                 "started": time.time(), "finished": None,
-                "verdict": "running", "total": len(steps), "passed": 0, "failed": 0,
+                "verdict": "running", "total": total, "passed": 0, "failed": 0,
                 "duration_ms": 0, "trigger": "manual", "steps": [],
+                "mode": mode, "loop": dict(loop) if loop is not None else None,
+                "executions_planned": planned, "executions_done": 0,
+                "items": [], "current": None, "steps_per_exec": len(steps),
             }
             self._run = run
             self._running = True
             self._stop_evt = threading.Event()
-            t = threading.Thread(target=self._worker, args=(run, copy.deepcopy(steps), self._stop_evt),
-                                 name="scenario-run", daemon=True)
+            t = threading.Thread(
+                target=self._worker,
+                args=(run, copy.deepcopy(steps), self._stop_evt, mode, copy.deepcopy(cases), loop),
+                name="scenario-run", daemon=True,
+            )
             self._thread = t
             t.start()
             return {"run_id": rid}
@@ -400,6 +654,22 @@ class ScenarioManager:
             f"- 开始时间：{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started))}",
             f"- 用时：{int(run.get('duration_ms') or 0)} ms",
             f"- 步骤：共 {run.get('total', 0)}，通过 {run.get('passed', 0)}，失败 {run.get('failed', 0)}",
+        ]
+        loop = run.get("loop") if isinstance(run.get("loop"), dict) else None
+        multi = run.get("mode") == "batch" or loop is not None
+        if multi:
+            lines.append(f"- 模式：{'批量（数据驱动）' if run.get('mode') == 'batch' else '单次'} · "
+                         f"单次步骤 {int(run.get('steps_per_exec') or 0)} 个")
+            if loop is not None:
+                cyc = "持续运行（直到停止或失败）" if not loop.get("times") else f"{loop.get('times')} 轮"
+                lines.append(f"- 循环：{cyc}，间隔 {int(loop.get('interval_ms') or 0)} ms，"
+                             f"{'失败即停' if loop.get('stop_on_fail') else '失败继续'}")
+            planned = run.get("executions_planned")
+            lines.append(f"- 执行：已完成 {run.get('executions_done', len(run.get('items') or []))}"
+                         f"{'' if planned is None else ' / ' + str(planned)} 次")
+            if run.get("note"):
+                lines.append(f"- 备注：{self._one_line(run.get('note'), 200)}")
+        lines += [
             "",
             "| # | 步骤 | 类型 | 结果 | 用时(ms) | 取值 / 错误 |",
             "| --- | --- | --- | --- | --- | --- |",
@@ -410,41 +680,130 @@ class ScenarioManager:
                 f"| {i + 1} | {self._one_line(s.get('name', ''), 60)} | {s.get('type', '')} | "
                 f"{self._status_text(s.get('status'))} | {int(s.get('duration_ms') or 0)} | {self._one_line(detail, 120)} |"
             )
+        items = run.get("items") or []
+        if multi and items:
+            lines += [
+                "",
+                "## 执行汇总（批量 / 循环）",
+                "",
+                "| # | 轮次 | 数据组 | 结果 | 通过 | 失败 | 用时(ms) | 首个失败步骤 | 错误 |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+            for it in items:
+                lines.append(
+                    f"| {it.get('index', '')} | {it.get('round', '')} | {it.get('case') or '-'} | "
+                    f"{self._status_text(it.get('verdict'))} | {it.get('passed', 0)} | {it.get('failed', 0)} | "
+                    f"{int(it.get('duration_ms') or 0)} | {self._one_line(it.get('failed_step') or '', 40) or '-'} | "
+                    f"{self._one_line(it.get('error') or '', 100) or '-'} |"
+                )
         return "\n".join(lines) + "\n"
 
-    def _worker(self, run: dict, steps: list[dict], stop_evt: threading.Event) -> None:
-        variables: dict = {}
-        failed = 0
+    def _worker(self, run: dict, steps: list[dict], stop_evt: threading.Event,
+                mode: str = "single", cases: list[dict | None] | None = None,
+                loop: dict | None = None) -> None:
+        multi = mode == "batch" or loop is not None
+        cases = cases or [None]
+        step_n = len(steps)
         passed = 0
+        failed = 0
         stopped = False
+        exec_done = 0
         try:
-            for idx, step in enumerate(steps):
-                if not step.get("enabled", True):
-                    continue
-                if stop_evt.is_set():
-                    stopped = True
-                    break
-                entry = self._run_one(run["id"], idx, step, variables, stop_evt, run.get("scenario_id", ""))
-                with self._lock:
-                    run["steps"].append(entry)
-                if entry["status"] == "stopped":
-                    stopped = True
-                    break
-                if entry["status"] == "ok":
-                    passed += 1
-                else:
-                    failed += 1
-                    if not step.get("continue_on_fail"):
+            rnd = 0
+            while True:
+                rnd += 1
+                round_failed = 0
+                for c_idx, case in enumerate(cases):
+                    if stop_evt.is_set():
+                        stopped = True
                         break
-                with self._lock:
-                    run["passed"] = passed
-                    run["failed"] = failed
+                    if exec_done >= MAX_EXECUTIONS:
+                        stopped = True
+                        run["note"] = f"已达到最大执行次数 {MAX_EXECUTIONS}，自动停止"
+                        break
+                    exec_done += 1
+                    variables: dict = {str(k): str(v) for k, v in (case or {}).items()}
+                    case_no = c_idx + 1 if mode == "batch" else 0
+                    with self._lock:
+                        run["steps"] = []  # 只保留当前/最后一次执行的步骤明细
+                        run["executions_done"] = exec_done
+                        run["current"] = {"round": rnd, "case": case_no, "index": exec_done,
+                                          "variables": _mask_vars(variables) if case else {}}
+                        if run.get("executions_planned") is None:
+                            run["total"] = passed + failed + step_n
+                    t_exec = time.perf_counter()
+                    exec_passed = 0
+                    exec_failed = 0
+                    exec_stopped = False
+                    first_fail: dict | None = None
+                    for idx, step in enumerate(steps):
+                        if not step.get("enabled", True):
+                            continue
+                        if stop_evt.is_set():
+                            exec_stopped = True
+                            break
+                        entry = self._run_one(run["id"], idx, step, variables, stop_evt, run.get("scenario_id", ""))
+                        if multi:
+                            entry["round"] = rnd
+                            entry["case"] = case_no
+                        with self._lock:
+                            run["steps"].append(entry)
+                        if entry["status"] == "stopped":
+                            exec_stopped = True
+                            break
+                        if entry["status"] == "ok":
+                            exec_passed += 1
+                        else:
+                            exec_failed += 1
+                            if first_fail is None:
+                                first_fail = {"name": entry.get("name") or "",
+                                              "error": self._one_line(entry.get("error") or "", 200)}
+                            if not step.get("continue_on_fail"):
+                                break
+                        with self._lock:
+                            run["passed"] = passed + exec_passed
+                            run["failed"] = failed + exec_failed
+                    passed += exec_passed
+                    failed += exec_failed
+                    round_failed += exec_failed
+                    item: dict = {
+                        "round": rnd, "index": exec_done, "case": case_no,
+                        "variables": _mask_vars(variables) if case else {},
+                        "verdict": "stopped" if (exec_stopped or stop_evt.is_set()) else ("fail" if exec_failed else "pass"),
+                        "passed": exec_passed, "failed": exec_failed,
+                        "duration_ms": int((time.perf_counter() - t_exec) * 1000),
+                    }
+                    if first_fail:
+                        item["failed_step"] = first_fail["name"]
+                        item["error"] = first_fail["error"]
+                    with self._lock:
+                        run["passed"] = passed
+                        run["failed"] = failed
+                        run["items"].append(item)
+                    if exec_stopped:
+                        stopped = True
+                        break
+                if stopped:
+                    break
+                if loop is None:
+                    break
+                if loop["times"] and rnd >= loop["times"]:
+                    break
+                if loop["stop_on_fail"] and round_failed > 0:
+                    run["note"] = f"第 {rnd} 轮存在失败，按「失败即停」结束"
+                    break
+                if loop["interval_ms"] > 0 and stop_evt.wait(loop["interval_ms"] / 1000.0):
+                    stopped = True
+                    break
             with self._lock:
                 run["passed"] = passed
                 run["failed"] = failed
+                if run.get("executions_planned") is None:
+                    run["total"] = passed + failed
                 run["finished"] = time.time()
                 run["duration_ms"] = int((run["finished"] - run["started"]) * 1000)
                 run["verdict"] = "stopped" if stopped or stop_evt.is_set() else ("fail" if failed else "pass")
+                run["current"] = None
         finally:
             with self._lock:
                 self._running = False
@@ -560,7 +919,13 @@ class ScenarioManager:
             cmd = str(params.get("cmd") or "")
             if not cmd.strip():
                 raise StepError("SSH 步骤缺少命令")
-            r = ssh.exec(sid, cmd, min(timeout, 600))
+            try:
+                r = ssh.exec(sid, cmd, min(timeout, 600), stop_evt=stop_evt)
+            except ApiError as e:
+                # v1.1.20：ssh.exec 收到停止信号会立即关闭通道并抛「已停止」，这里转成步骤级的停止态
+                if e.message == "已停止":
+                    raise StepStopped() from None
+                raise
             out = str(r.get("out") or "")
             err = str(r.get("err") or "")
             return (out + (("\n" + err) if err else "")).strip()

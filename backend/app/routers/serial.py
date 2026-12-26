@@ -52,14 +52,15 @@ async def serial_encoding(request: Request):
 @router.websocket("/api/serial/stream")
 async def serial_stream(ws: WebSocket):
     await ws.accept()
-    q = serial.subscribe()
+    # v1.1.20：读线程用 loop.call_soon_threadsafe 投递到 asyncio.Queue，
+    # 这里直接 await 队列即可，不再每 0.5s 占用一个线程池线程做阻塞 get。
+    loop = asyncio.get_running_loop()
+    sub = serial.subscribe_async(loop)
+    aq = sub.queue
 
     async def _sender():
         while True:
-            try:
-                item = await asyncio.to_thread(q.get, True, 0.5)
-            except Exception:
-                continue
+            item = await aq.get()
             try:
                 if isinstance(item, (bytes, bytearray)):
                     await ws.send_bytes(bytes(item))
@@ -83,7 +84,7 @@ async def serial_stream(ws: WebSocket):
         for t in (send_task, recv_task):
             if not t.done():
                 t.cancel()
-        serial.unsubscribe(q)
+        serial.unsubscribe_async(sub)
         try:
             await ws.close()
         except Exception:

@@ -10,7 +10,7 @@ E. 状态栏提示：修正 9 个页面的 hint 事件处理器的错误包装�
    「设置已保存」「已打开运行日志」「正在检查更新…」等提示（原版恒定显示「切换到 xx」）。
 F. 场景编排：「···」菜单里置灰项补充悬停原因（先运行/先选中/无步骤）。
 G. 轻提示 toast 停留时间 2600ms → 3200ms，便于看清。
-H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.19。
+H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.20。
 I. SFTP 下载统一：去掉 showSaveFilePicker（小文件内存流式 + 大文件浏览器下载两套路径），
    所有文件统一走 <a download> → WebView2 系统另存为；提示文案同步调整。
 J. index.html：引入 assets/utw-v115-fix.js（设置页「备份数据库」按钮、官网打开失败提示）与
@@ -84,12 +84,12 @@ NEW_F = (
     'title:!n.steps.length?"当前没有可导出的步骤":"",action:ce}'
 )
 
-# ---------- H. 版本号字面量 1.1.18 → 1.1.19 ----------
-MARK_H = '"桌面版 · v1.1.19"'
-OLD_H1 = 'local_version:"1.1.18"'
-NEW_H1 = 'local_version:"1.1.19"'
-OLD_H2 = '"桌面版 · v1.1.18"'
-NEW_H2 = '"桌面版 · v1.1.19"'
+# ---------- H. 版本号字面量 1.1.19 → 1.1.20 ----------
+MARK_H = '"桌面版 · v1.1.20"'
+OLD_H1 = 'local_version:"1.1.19"'
+NEW_H1 = 'local_version:"1.1.20"'
+OLD_H2 = '"桌面版 · v1.1.19"'
+NEW_H2 = '"桌面版 · v1.1.20"'
 
 # ---------- G. toast 停留时间 ----------
 MARK_G = "M.value.filter(X=>X.id!==ne)},3200)"
@@ -193,7 +193,7 @@ def apply_js(s: str) -> tuple[str, list[str]]:
         msgs.append("H 版本号字面量: 已是补丁版本，跳过")
     elif s.count(OLD_H1) == 1 and s.count(OLD_H2) == 1:
         s = s.replace(OLD_H1, NEW_H1).replace(OLD_H2, NEW_H2)
-        msgs.append("H 版本号字面量: 1.1.18 → 1.1.19（侧栏页脚 + 设置页默认 local_version）")
+        msgs.append("H 版本号字面量: 1.1.19 → 1.1.20（侧栏页脚 + 设置页默认 local_version）")
     else:
         raise SystemExit(
             f"[H] 未找到唯一的补丁锚点（local_version={s.count(OLD_H1)} footer={s.count(OLD_H2)}），前端产物版本不符"

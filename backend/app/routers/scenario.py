@@ -58,9 +58,19 @@ def scenario_runs_report(rid: str):
     return scenario.report(rid)
 
 
+@router.post("/api/scenario/import")
+async def scenario_import(request: Request):
+    return scenario.import_scenarios(await read_body(request))
+
+
 @router.get("/api/scenario/runs/{rid}")
 def scenario_runs_detail(rid: str):
     return scenario.run_detail(rid)
+
+
+@router.get("/api/scenario/{sid}/export")
+def scenario_export(sid: str):
+    return scenario.export_scenario(sid)
 
 
 @router.get("/api/scenario/{sid}")

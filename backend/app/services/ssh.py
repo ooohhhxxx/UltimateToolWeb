@@ -36,6 +36,10 @@ from .sftp_ops import (  # noqa: F401  (常量对外保留在 ssh 模块命名�
 )
 
 
+class _ExecStopped(Exception):
+    """exec 收到外部停止信号（v1.1.20）：用于与超时/连接异常区分，最终统一抛 ApiError("已停止")。"""
+
+
 @dataclass
 class SSHSession:
     id: str
@@ -305,7 +309,19 @@ class SSHManager(SftpOpsMixin):
         return {"ok": True, "encoding": sess.encoding}
 
     # ---------------- 命令 ----------------
-    def exec(self, sid: str, cmd: str, timeout: float = 15) -> dict:
+    def exec(self, sid: str, cmd: str, timeout: float = 15, stop_evt=None) -> dict:
+        """在会话上执行命令。
+
+        Args:
+            sid: SSH 会话 ID。
+            cmd: 要执行的命令。
+            timeout: 超时秒数（1~600）。
+            stop_evt: 可选 threading.Event；置位后在下一个轮询周期（≤50ms）关闭通道并抛
+                ApiError("已停止")，供场景编排的「停止」即时打断长命令（v1.1.20）。
+
+        Raises:
+            ApiError: 会话不存在 / 未连接 / 只读拦截 / 超时 / 执行失败 / 已停止。
+        """
         sess = self._get(sid)
         if sess is None:
             raise ApiError("会话不存在或已断开", 404)
@@ -364,6 +380,8 @@ class SSHManager(SftpOpsMixin):
                 return got
 
             while True:
+                if stop_evt is not None and stop_evt.is_set():
+                    raise _ExecStopped()
                 got = _drain_available()
                 closed = bool(getattr(chan, "closed", False))
                 try:
@@ -392,6 +410,9 @@ class SSHManager(SftpOpsMixin):
             err = b"".join(err_chunks).decode(sess.encoding, errors="replace")
             audit.log("ssh", "exec", target=cmd[:200], new_value=f"exit={rc}", ok=True, host=sess.host_label())
             return {"status": rc, "out": out, "err": err}
+        except _ExecStopped:
+            audit.log("ssh", "exec", target=cmd[:200], ok=False, error="已停止", host=sess.host_label())
+            raise ApiError("已停止") from None
         except Exception as exc:
             msg = str(exc) or exc.__class__.__name__
             if not msg.startswith("命令执行超时"):

@@ -1,6 +1,8 @@
-# UltimateToolWeb — 调试工具（v1.1.19 工程化整理版）
+# UltimateToolWeb — 调试工具（v1.1.20 场景编排增强版）
 
-> **当前发布版本：v1.1.19**（2026-12-24，工程化整理版：拆分 `desktop.py` 与 `ssh.py` 热点——Win32 窗口/互斥量独立为 `app/winapi.py`，SFTP 操作拆为 `app/services/sftp_ops.py` 混入类；前端补充脚本统一命名为 `utw-ui-fix.js` 并修正补丁文档；UI 自动化测试与模拟对端迁入仓库 `tests/ui` 并接入 GitHub Actions CI（后端 pytest + 语法/版本一致性检查）；版本检查探针改为强断言；新增 `SECURITY.md` 代码签名与更新签名评估）。
+> **当前发布版本：v1.1.20**（2026-12-26，场景编排增强版：新增场景 JSON 导出（敏感键脱敏）与导入（冲突三策略 rename/overwrite/skip、非法步骤计数、兼容原版网页端 `utweb-scenario` 文件，整批单事务落库）；场景变量集 `dataset` 数据驱动批量运行并输出每次执行汇总（报告含批量汇总表、密码类变量掩码）；循环执行（`loop.times` 固定轮次 / 0 表示持续运行、`interval_ms` 间隔、`stop_on_fail` 失败即停、上限 500 次执行）；场景「停止」可即时打断 SSH 长命令步骤（`ssh.exec(stop_evt=...)`）；串口 WebSocket 广播改为 `call_soon_threadsafe + asyncio.Queue`，不再每 0.5s 轮询占用线程。前端 UI 入口本期未改动，原版自带的「导出/导入场景」仍为客户端本地文件方式）。
+>
+> **v1.1.19**（2026-12-24，工程化整理版：拆分 `desktop.py` 与 `ssh.py` 热点——Win32 窗口/互斥量独立为 `app/winapi.py`，SFTP 操作拆为 `app/services/sftp_ops.py` 混入类；前端补充脚本统一命名为 `utw-ui-fix.js` 并修正补丁文档；UI 自动化测试与模拟对端迁入仓库 `tests/ui` 并接入 GitHub Actions CI（后端 pytest + 语法/版本一致性检查）；版本检查探针改为强断言；新增 `SECURITY.md` 代码签名与更新签名评估）。
 >
 > **v1.1.18**（2026-12-24，只读模式与数据安全修复版：统一只读模式语义——拦截 SSH 执行命令与 HTTP 非只读请求、放行纯读取的 SFTP 打包下载；备份导入改为单事务原子回滚；旧数据迁移失败写入告警日志；系统托盘在资源管理器重启后自动恢复图标；修正连接记录错误提示文案）。
 >
@@ -54,7 +56,7 @@ UltimateToolWeb/
       store.py               SQLite 存储层（kv / records / kb_custom / scenarios / http_history / scenario_runs / audit_logs）+ 默认设置
       data/                  内置数据：kb_builtin.json（13 条知识库）、http_templates.json（4 个 RCS 模板）
       services/              audit / ssh / modbus / s7 / serial_service / kb / http_client / scenario / update
-    tests/                   pytest（55 项，含接口契约 / 功能 / SQLite 存储 / v1.1.15~v1.1.19 新能力，全部用假客户端或本地 mock，不依赖真实设备）
+    tests/                   pytest（74 项，含接口契约 / 功能 / SQLite 存储 / v1.1.15~v1.1.20 新能力，全部用假客户端或本地 mock，不依赖真实设备）
   frontend/
     v1.1.9-dist/             原版 v1.1.9 前端构建产物（发布默认使用）
     src/                     自研 Vue3 界面（可选，默认不构建）
