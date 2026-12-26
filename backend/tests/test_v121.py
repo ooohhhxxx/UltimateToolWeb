@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v1.1.21 能力测试：更新清单 Ed25519 签名 / 客户端严格验签 / 签名工具脚本。"""
+"""v1.1.22 能力测试：更新清单 Ed25519 签名 / 客户端严格验签 / 签名工具脚本。"""
 from __future__ import annotations
 
 import copy
@@ -144,7 +144,7 @@ def test_check_skips_tampered_feed_and_falls_back_to_good_one(client, monkeypatc
     monkeypatch.setattr(update_mod, "MANIFEST_PUBKEY_B64", TEST_PUB_B64)
     mgr = update_mod.manager
     monkeypatch.setattr(mgr, "feeds", lambda: ["http://a/version.json", "http://b/version.json"])
-    good = signed_manifest({**BASE, "version": "1.1.21", "notes": "good", "mirrors": ["http://m"]})
+    good = signed_manifest({**BASE, "version": "1.1.22", "notes": "good", "mirrors": ["http://m"]})
     bad = copy.deepcopy(good)
     bad["sha256"] = "c" * 64  # 签名后篡改哈希
     calls = []
@@ -158,7 +158,7 @@ def test_check_skips_tampered_feed_and_falls_back_to_good_one(client, monkeypatc
     monkeypatch.setattr(update_mod, "_fetch_json", fake)
     client.post("/api/update/check", json={})
     st = _wait_update(client)
-    assert st["state"] == "uptodate" and st["latest_version"] == "1.1.21" and st["notes"] == "good"
+    assert st["state"] == "uptodate" and st["latest_version"] == "1.1.22" and st["notes"] == "good"
     assert "http://b/version.json" in calls
     # 坏源不会被记住为可用源；偏好应指向通过验签的源
     assert update_mod.store.preference(update_mod.FEED_PREF_KEY) == "http://b/version.json"
@@ -169,12 +169,13 @@ def test_check_rejects_unsigned_or_all_bad_feeds(client, monkeypatch):
     monkeypatch.setattr(update_mod, "MANIFEST_PUBKEY_B64", TEST_PUB_B64)
     mgr = update_mod.manager
     monkeypatch.setattr(mgr, "feeds", lambda: ["http://a/version.json", "http://b/version.json"])
-    unsigned = {**BASE, "version": "1.1.21", "mirrors": ["http://m"]}
+    unsigned = {**BASE, "version": "1.1.22", "mirrors": ["http://m"]}
     monkeypatch.setattr(update_mod, "_fetch_json", lambda url, timeout=8.0: copy.deepcopy(unsigned))
     client.post("/api/update/check", json={})
     st = _wait_update(client)
     assert st["state"] == "error" and "检查更新失败" in st["message"]
-    assert "签名校验失败" in st["message"] and "未签名" in st["message"]
+    # v1.1.22 起签名问题与网络故障分类提示：不再出现误导性的「可稍后重试」
+    assert "清单签名校验未通过" in st["message"] and "未签名" in st["message"] and "可稍后重试" not in st["message"]
     assert update_mod.store.preference(update_mod.FEED_PREF_KEY) in ("", None)
 
     # 两源都是「签名有效但版本字段被换」→ 同样全部失败
@@ -183,7 +184,7 @@ def test_check_rejects_unsigned_or_all_bad_feeds(client, monkeypatch):
     monkeypatch.setattr(update_mod, "_fetch_json", lambda url, timeout=8.0: copy.deepcopy(tampered))
     client.post("/api/update/check", json={})
     st = _wait_update(client)
-    assert st["state"] == "error" and "签名校验不通过" in st["message"]
+    assert st["state"] == "error" and "清单签名校验未通过" in st["message"]
 
 
 # ---------------- 签名工具脚本 ----------------
@@ -191,7 +192,7 @@ def test_sign_version_cli_roundtrip(tmp_path):
     manifest_path = tmp_path / "version.json"
     key_path = tmp_path / "update_ed25519.key"
     key_path.write_bytes(TEST_PEM)
-    manifest_path.write_text(json.dumps({**BASE, "version": "1.1.21"}, ensure_ascii=False, indent=2), encoding="utf-8")
+    manifest_path.write_text(json.dumps({**BASE, "version": "1.1.22"}, ensure_ascii=False, indent=2), encoding="utf-8")
 
     r = subprocess.run([sys.executable, str(SIGN_SCRIPT), str(manifest_path), "--key", str(key_path)],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -213,7 +214,7 @@ def test_sign_version_cli_roundtrip(tmp_path):
 
     # 缺字段 / 私钥不存在 → 退出码 1
     bad_path = tmp_path / "bad.json"
-    bad_path.write_text(json.dumps({"version": "1.1.21"}), encoding="utf-8")
+    bad_path.write_text(json.dumps({"version": "1.1.22"}), encoding="utf-8")
     r = subprocess.run([sys.executable, str(SIGN_SCRIPT), str(bad_path), "--key", str(key_path)],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     assert r.returncode == 1 and "缺少字段" in r.stdout

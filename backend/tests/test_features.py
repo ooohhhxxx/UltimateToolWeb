@@ -312,14 +312,14 @@ def _wait_update(pred, timeout=4.0):
 
 def test_update_status_check_download_install(client, monkeypatch, tmp_path):
     monkeypatch.setattr(update_mod, "manager", update_mod.UpdateManager())
-    monkeypatch.setattr(update_mod, "MANIFEST_PUBKEY_B64", TEST_PUB_B64)  # v1.1.21：假清单用测试公钥验签
+    monkeypatch.setattr(update_mod, "MANIFEST_PUBKEY_B64", TEST_PUB_B64)  # v1.1.22：假清单用测试公钥验签
     mgr = update_mod.manager
     monkeypatch.setattr(mgr, "feeds", lambda: ["http://feed/version.json"])
 
     st = client.get("/api/update/status").json()
     assert set(st) == {"state", "local_version", "latest_version", "progress", "message", "notes",
                        "size", "sha256", "file", "mirrors"}
-    assert st["local_version"] == "1.1.21" and st["state"] == "uptodate" and st["message"] == "已是最新版本 v1.1.21"
+    assert st["local_version"] == "1.1.22" and st["state"] == "uptodate" and st["message"] == "已是最新版本 v1.1.22"
 
     # 没有更新包时：下载/安装给出明确错误
     r = client.post("/api/update/download", json={}).json()
@@ -379,8 +379,8 @@ def test_update_check_all_feeds_fail(client, monkeypatch):
     assert st["state"] == "error" and "检查更新失败" in st["message"] and "network unreachable" in st["message"]
 
     # 已是最新版本分支
-    monkeypatch.setattr(update_mod, "_fetch_json", lambda url, timeout=8.0: signed_manifest({"version": "1.1.21", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]}))
+    monkeypatch.setattr(update_mod, "_fetch_json", lambda url, timeout=8.0: signed_manifest({"version": "1.1.22", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]}))
     client.post("/api/update/check", json={})
     st = _wait_update(lambda s: s["state"] != "checking")
-    assert st["state"] == "uptodate" and st["latest_version"] == "1.1.21" and st["message"] == "已是最新版本 v1.1.21"
+    assert st["state"] == "uptodate" and st["latest_version"] == "1.1.22" and st["message"] == "已是最新版本 v1.1.22"
     assert st["mirrors"] == ["http://m"]

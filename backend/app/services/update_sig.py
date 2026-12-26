@@ -64,12 +64,37 @@ def verify_manifest(manifest: dict, pubkey_b64: str) -> None:
         raise ValueError(f"清单签名校验失败：{e}") from None
 
 
-def sign_manifest(manifest: dict, priv_pem: bytes) -> dict:
-    """对清单签名，返回写入 alg/sig 后的新对象（不修改入参）。私钥为 PKCS8 PEM。"""
+def verify_manifest_any(manifest: dict, pubkeys_b64) -> None:
+    """依次用多把公钥验签（v1.1.22，公钥轮换预留）：任意一把通过即成功，全部失败抛最后一条错误。"""
+    keys = [str(k).strip() for k in (pubkeys_b64 or []) if str(k or "").strip()]
+    if not keys:
+        raise ValueError("未配置更新清单签名公钥")
+    last: ValueError | None = None
+    for key in keys:
+        try:
+            verify_manifest(manifest, key)
+            return
+        except ValueError as e:
+            last = e
+    raise ValueError(str(last) if last else "清单签名校验失败")
+
+
+def sign_manifest(manifest: dict, priv_pem: bytes, password: bytes | None = None) -> dict:
+    """对清单签名，返回写入 alg/sig 后的新对象（不修改入参）。
+
+    Args:
+        priv_pem: PKCS8 PEM 私钥内容；可为口令加密 PEM（此时需提供 password）。
+        password: 解密私钥的口令（bytes），明文私钥传 None。
+    """
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    key = serialization.load_pem_private_key(priv_pem, password=None)
+    try:
+        key = serialization.load_pem_private_key(priv_pem, password=password)
+    except TypeError as e:
+        raise ValueError("私钥已加密，需要提供口令") from e
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(f"私钥无法读取：{e}") from None
     if not isinstance(key, Ed25519PrivateKey):
         raise ValueError("私钥不是 Ed25519 密钥")
     out = {k: v for k, v in manifest.items() if k != SIG_FIELD}
@@ -78,10 +103,10 @@ def sign_manifest(manifest: dict, priv_pem: bytes) -> dict:
     return out
 
 
-def public_key_b64(priv_pem: bytes) -> str:
+def public_key_b64(priv_pem: bytes, password: bytes | None = None) -> str:
     """由私钥推导 raw 32 字节公钥的 base64（用于把公钥写入客户端常量）。"""
     from cryptography.hazmat.primitives import serialization
 
-    key = serialization.load_pem_private_key(priv_pem, password=None)
+    key = serialization.load_pem_private_key(priv_pem, password=password)
     raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     return base64.b64encode(raw).decode("ascii")

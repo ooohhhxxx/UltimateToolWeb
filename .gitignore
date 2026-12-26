@@ -24,15 +24,5 @@ tests/ui/probe-tray-app/
 tests/ui/probe-tray-data/
 tests/ui/mocks/sftp_root/
 
-# UI 测试运行时产物
-tests/ui/live/
-tests/ui/shots/
-tests/ui/vdesk-data*/
-tests/ui/vdesk-single-data/
-tests/ui/vdesk-upgrade-data/
-tests/ui/probe-tray-app/
-tests/ui/probe-tray-data/
-tests/ui/mocks/sftp_root/
-
 # 更新清单签名私钥（仅发布机本地保存，绝不入库）
 .keys/

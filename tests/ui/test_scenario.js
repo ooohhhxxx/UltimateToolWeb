@@ -183,15 +183,36 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     await pg().locator('#utw-sc-run').click();
     const runTxt = await panelText('运行中');
     c.check('持续循环运行中显示轮次状态', runTxt.includes('运行中：第') && runTxt.includes('∞'), runTxt);
+    const origRunBtn = pg().locator('.sc-bar-bd button').filter({ hasText: /^运行$/ });
+    c.check('面板运行期间原「运行」按钮被禁用', await origRunBtn.isDisabled(), '');
     await page.waitForTimeout(400);
     const tStop0 = Date.now();
     await pg().locator('#utw-sc-stop').click();
     const stopTxt = await panelText('已停止', 6000);
     c.check('面板停止按钮可停止持续循环', stopTxt.includes('已结束：已停止') && Date.now() - tStop0 < 4000, stopTxt);
+    c.check('面板停止后原「运行」按钮恢复可用', await origRunBtn.isEnabled(), '');
     // 恢复面板默认状态便于后续步骤
     await pg().locator('#utw-sc-mode-single').check();
     await pg().locator('#utw-sc-times').fill('1');
     await pg().locator('#utw-sc-interval').fill('0');
+    // 未保存修改提示 + 保存并运行（v1.1.22）
+    const dirtyBadge = pg().locator('#utw-sc-dirty');
+    c.check('加载场景后未保存提示默认隐藏', !(await dirtyBadge.isVisible().catch(() => false)), '');
+    const st2b = pg().locator('.sc-step').nth(1);
+    if (!(await st2b.locator('input.inp:not(.sc-name)').first().isVisible().catch(() => false))) {
+      await st2b.locator('.sc-no').click();
+      await page.waitForTimeout(400);
+    }
+    await st2b.locator('input.inp:not(.sc-name)').first().fill('120');
+    await page.waitForTimeout(300);
+    c.check('编辑步骤后出现未保存修改提示', await dirtyBadge.isVisible().catch(() => false), '');
+    await clearToasts(page);
+    await pg().locator('#utw-sc-saverun').click();
+    const srTxt = await panelText('已结束：通过', 20000);
+    const srSaved = await page.evaluate((id) => fetch('/api/scenario/' + id).then((r) => r.json()), curId);
+    const waitMs = srSaved.steps && srSaved.steps[1] && srSaved.steps[1].params && srSaved.steps[1].params.ms;
+    c.check('「保存并运行」先保存修改再运行并通过', String(waitMs) === '120' && srTxt.includes('已结束：通过') && srTxt.includes('执行 1 次'), `waitMs=${waitMs} stat=${srTxt}`);
+    c.check('保存后未保存修改提示消失', !(await dirtyBadge.isVisible().catch(() => false)), '');
     await shot(page, 'sc-t05-panel');
     // 切场景回填变量集时原页面的运行结果被重置（c.value=null），这里用原「运行」重新产出结果供导出报告使用
     await pg().locator('button', { hasText: /^运行$/ }).click();
@@ -254,7 +275,7 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
       const sc = JSON.parse(rawExp);
       c.check('导出场景内容为 utweb-scenario 且步骤完整', sc.kind === 'utweb-scenario' && Array.isArray(sc.steps) && sc.steps.length === 2, `kind=${sc.kind} steps=${sc.steps && sc.steps.length}`);
       c.check('导出包带后端 schema/secrets_removed 标记', sc.schema === 'utw.scenario/1' && sc.secrets_removed === false, `schema=${sc.schema} secrets_removed=${sc.secrets_removed}`);
-      c.check('导出 toast 标注已脱敏', /已导出/.test(expToasts) && /脱敏/.test(expToasts), expToasts);
+      c.check('导出 toast 标注脱敏与清空项数', /已导出/.test(expToasts) && /脱敏/.test(expToasts) && /敏感字段已脱敏 0 项/.test(expToasts), expToasts);
     }
 
     // 11. 导入场景（选填）
@@ -290,6 +311,25 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     const savedOpts2 = await pg().locator('select').first().locator('option').allInnerTexts();
     // v1.1.21 起导入走后端入库（同名自动改名为「（导入）」）：这里删除的是导入副本，原场景应保留
     c.check('删除场景并给出提示', !savedOpts2.some((x) => x.includes(NAME + '（导入）')) && savedOpts2.some((x) => x.includes(NAME)), `opts=${JSON.stringify(savedOpts2)} dialogs=${JSON.stringify(dialogs.slice(-1))} toasts=${JSON.stringify(await toasts(page))}`);
+
+    // 13. 未保存场景导出：必须先确认并明确提示「不脱敏」（v1.1.22 安全收紧）
+    await pg().locator('button', { hasText: /^新建$/ }).click();
+    await page.waitForTimeout(400);
+    await pg().locator('select').nth(1).selectOption({ label: '等待' });
+    await pg().locator('button', { hasText: '添加步骤' }).click();
+    await page.waitForTimeout(500);
+    dialogs.length = 0;
+    await clearToasts(page);
+    const menuBtn2 = pg().locator('button', { hasText: '···' }).first();
+    await menuBtn2.click();
+    await page.waitForTimeout(400);
+    const dlP2 = page.waitForEvent('download', { timeout: 5000 }).catch(() => null);
+    await page.locator('.more-menu:visible button.more-item').filter({ hasText: '导出场景' }).click();
+    await page.waitForTimeout(1200);
+    const dlgTxt = dialogs.join(' | ');
+    c.check('未保存场景导出弹出「不脱敏」确认', dlgTxt.includes('尚未保存') && dlgTxt.includes('不会清除'), dlgTxt);
+    c.check('确认后本地导出 toast 标明未脱敏', (await toasts(page)).some((t) => t.includes('本地导出') && t.includes('未脱敏')), (await toasts(page)).join(' | '));
+    await dlP2;
   } catch (e) {
     c.check('测试脚本异常', false, e.message);
     await shot(page, 'sc-error').catch(() => {});

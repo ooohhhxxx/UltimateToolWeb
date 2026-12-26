@@ -32,13 +32,14 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.21/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.22/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.21：场景页补全——「导出场景」走脱敏接口（敏感键置空）、「导入场景」走后端入库（同名自动改名、非法步骤计数、兼容旧版文件）；"
-    "新增批量/循环运行面板（变量集 dataset、轮次/间隔/失败即停、停止、保存变量集、执行汇总）；"
-    "更新清单增加 Ed25519 签名，客户端强制验签，未签名或被篡改的清单源直接跳过。"
+    "v1.1.22：体验与发布防线——场景未保存/后端不可用时导出须二次确认并标明不脱敏，toast 显示清空的敏感字段数量；"
+    "场景页批量/循环面板增加未保存提示与「保存并运行」，面板运行期间禁用原运行按钮；"
+    "更新清单验签支持多公钥轮换与加密私钥（口令环境变量/显式交互），验签失败与网络故障分开提示；"
+    "scenario 模块拆分为 rules/engine/io，新增版本一键升级与补丁幂等 CI 校验。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。
@@ -46,8 +47,9 @@ DEFAULT_SIZE = 0
 DEFAULT_SHA256 = ""
 CHECK_TIMEOUT = 12.0
 # 更新清单验签公钥（Ed25519 raw 32 字节 base64，v1.1.21）：对应私钥只保存在发布机 .keys/update_ed25519.key。
-# 清单签名校验不通过或未签名的源会被视为不可用并继续探测其余源；轮换密钥时替换为新的公钥。
+# 状态：严格模式——未签名或验签失败的源直接跳过；MANIFEST_PUBKEYS_B64 预留多公钥轮换（v1.1.22 起与主公钥合并生效）。
 MANIFEST_PUBKEY_B64 = "ELzIx6C3Q1w9eWVlumcUfaRdHMWt3nGnBMCP8M/LQJI="
+MANIFEST_PUBKEYS_B64: list[str] = []  # 额外/轮换公钥（可多个）；留空表示仅用主公钥
 FEED_PREF_KEY = "update.last_good_feed"
 FEED_PREF_GRACE = 1.2
 DOWNLOAD_ATTEMPTS = 2
@@ -88,14 +90,17 @@ class RangeNotSatisfiable(Exception):
 
 
 def _verify_manifest(manifest: dict) -> None:
-    """校验 version.json 的 Ed25519 签名（v1.1.21，严格模式：无签名也拒绝）。
+    """校验 version.json 的 Ed25519 签名（v1.1.21 起严格模式：无签名也拒绝；v1.1.22 支持多公钥轮换）。
 
-    独立函数便于测试替换/注入测试公钥；失败抛 ValueError，由 _check_worker 计为该源失败并尝试下一源。
+    合并 MANIFEST_PUBKEY_B64 与 MANIFEST_PUBKEYS_B64 依次验签；独立函数便于测试替换/注入测试公钥。
+    失败抛 ValueError（消息以「清单签名校验失败：」开头），由 _check_worker 计为该源校验失败并尝试下一源。
     """
     from . import update_sig
 
+    keys: list[str] = [MANIFEST_PUBKEY_B64]
+    keys += [k for k in (MANIFEST_PUBKEYS_B64 or []) if k not in keys]
     try:
-        update_sig.verify_manifest(manifest, MANIFEST_PUBKEY_B64)
+        update_sig.verify_manifest_any(manifest, keys)
     except ValueError as e:
         raise ValueError(f"清单签名校验失败：{e}") from None
 
@@ -327,10 +332,16 @@ class UpdateManager:
         def probe(url: str) -> None:
             try:
                 data = _fetch_json(url)
-                _verify_manifest(data)
-                result.put(("ok", url, data))
             except Exception as e:  # noqa: BLE001
                 result.put(("err", url, str(e) or e.__class__.__name__))
+                return
+            try:
+                _verify_manifest(data)
+            except ValueError as e:
+                # 签名问题单独归类：与网络故障区分提示（v1.1.22），不在文案里误导用户「稍后重试」
+                result.put(("sig", url, str(e) or "清单签名校验失败"))
+                return
+            result.put(("ok", url, data))
 
         started: set[str] = set()
 
@@ -351,6 +362,7 @@ class UpdateManager:
         hard_deadline = time.time() + CHECK_TIMEOUT + 1.0 + (FEED_PREF_GRACE if preferred else 0.0)
         received = 0
         last_err = ""
+        sig_errs: list[str] = []
         while True:
             outstanding = len(started) - received
             if len(started) < len(feeds) and time.time() >= wait_until:
@@ -379,13 +391,26 @@ class UpdateManager:
                 except Exception as e:  # noqa: BLE001
                     last_err = str(e) or e.__class__.__name__
             else:
-                last_err = payload
+                if kind == "sig":
+                    sig_errs.append(payload)
+                else:
+                    last_err = payload
                 # 优先源快速失败时不必干等宽限期，立即并行探测其余源
                 if len(started) < len(feeds):
                     for u in feeds:
                         start(u)
                     wait_until = hard_deadline
         self._forget_feed()
+        if sig_errs:
+            # 清单签名问题：明确区分「全部源校验失败」与「部分源校验失败 + 其余不可达」
+            log.warning("检查更新失败：清单签名校验未通过（%d 个源，首个：%s）%s",
+                        len(sig_errs), sig_errs[0], f"；其余源：{last_err}" if last_err else "")
+            if last_err:
+                msg = f"检查更新失败：部分更新源清单签名校验未通过，其余源无法访问（{last_err}）"
+            else:
+                msg = "检查更新失败：清单签名校验未通过（更新源未签名、被篡改或签名不匹配），已拒绝不可信更新"
+            self._set(state="error", progress=0, message=msg)
+            return
         log.warning("检查更新失败：%s", last_err or "无法访问更新服务器")
         self._set(state="error", progress=0,
                   message=f"检查更新失败：{last_err or '无法访问更新服务器'}（可稍后重试）")

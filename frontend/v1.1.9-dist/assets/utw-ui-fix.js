@@ -52,7 +52,7 @@
    *      并在面板内绘制每次执行汇总（不依赖原页面运行状态，原页面状态仍照常显示最后一次普通运行）
    * ------------------------------------------------------------------------- */
   var SC = {
-    open: false, boundSel: false,
+    open: false, boundSel: false, dirty: false,
     mode: "single", times: "1", interval: "0", stopOnFail: true, datasetText: "",
     run: null, running: false, busy: false, poll: null, notifiedId: "", statusText: "", loadedFor: ""
   };
@@ -181,9 +181,50 @@
   }
 
   function scRefreshButtons() {
-    var bRun = scEl("utw-sc-run"), bStop = scEl("utw-sc-stop");
-    if (bRun) bRun.disabled = !!(SC.busy || SC.running);
+    var bRun = scEl("utw-sc-run"), bStop = scEl("utw-sc-stop"), bSaveRun = scEl("utw-sc-saverun");
+    var active = !!(SC.busy || SC.running);
+    if (bRun) bRun.disabled = active;
+    if (bSaveRun) bSaveRun.disabled = active;
     if (bStop) bStop.disabled = !SC.running;
+    // 面板运行期间禁用原页面「运行」按钮（两者共用同一后端运行槽，避免点了才报「已有场景在运行」）
+    var page = scPage();
+    if (page) {
+      var bs = page.querySelectorAll(".sc-bar-bd button");
+      for (var i = 0; i < bs.length; i++) {
+        var b = bs[i];
+        if (b.textContent.trim() !== "运行") continue;
+        if (active) {
+          if (b.getAttribute("data-utw-prev-disabled") == null) b.setAttribute("data-utw-prev-disabled", b.disabled ? "1" : "0");
+          b.disabled = true;
+        } else if (b.getAttribute("data-utw-prev-disabled") != null) {
+          b.disabled = b.getAttribute("data-utw-prev-disabled") === "1";
+          b.removeAttribute("data-utw-prev-disabled");
+        }
+      }
+    }
+  }
+
+  function scUpdateDirtyBadge() {
+    var d = scEl("utw-sc-dirty");
+    if (d) d.style.display = SC.dirty ? "" : "none";
+  }
+
+  // 「保存并运行」：程序化点击原页面「保存」按钮，等保存请求落库后按面板参数运行
+  function scSaveThenRun() {
+    if (SC.busy || SC.running) return;
+    var page = scPage(), saveBtn = null;
+    if (page) {
+      var bs = page.querySelectorAll(".sc-bar-bd button");
+      for (var i = 0; i < bs.length; i++) { if (bs[i].textContent.trim() === "保存") { saveBtn = bs[i]; break; } }
+    }
+    if (!saveBtn || saveBtn.disabled) { scSetStatus("无法保存：请先填写场景名称并确保场景有步骤", "err"); return; }
+    SC.busy = true; scSetStatus("正在保存场景…", ""); scRefreshButtons();
+    try { saveBtn.click(); } catch (e) {}
+    setTimeout(function () {
+      SC.dirty = false; scUpdateDirtyBadge();
+      SC.busy = false; scRefreshButtons();
+      scStart();
+    }, 800);
   }
 
   function scApplyRun(st) {
@@ -354,9 +395,11 @@
         "</div>" +
         '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
         '<button type="button" id="utw-sc-run" class="btn primary sm">按此参数运行</button>' +
+        '<button type="button" id="utw-sc-saverun" class="btn sm">保存并运行</button>' +
         '<button type="button" id="utw-sc-stop" class="btn sm" disabled>停止</button>' +
         '<button type="button" id="utw-sc-savedataset" class="btn sm">保存变量集到场景</button>' +
         '<button type="button" id="utw-sc-cleardataset" class="btn sm">清空变量集</button>' +
+        '<span id="utw-sc-dirty" style="display:none;color:#b45309;font-size:12px;align-self:center">⚠ 编辑器有未保存修改：直接运行的是已保存版本，可点「保存并运行」</span>' +
         "</div>" +
         '<div id="utw-sc-status" style="flex:1 1 100%;font-size:13px;min-height:20px"></div>' +
         '<div id="utw-sc-results" style="flex:1 1 100%;max-height:240px;overflow:auto"></div>' +
@@ -374,6 +417,7 @@
       t.value = SC.times; iv.value = SC.interval; sf.checked = !!SC.stopOnFail;
       ds.value = SC.datasetText;
       wrap.querySelector("#utw-sc-run").addEventListener("click", function () { scRunOnce(scStart); });
+      wrap.querySelector("#utw-sc-saverun").addEventListener("click", function () { scRunOnce(scSaveThenRun); });
       wrap.querySelector("#utw-sc-stop").addEventListener("click", function () { scRunOnce(scStop); });
       wrap.querySelector("#utw-sc-savedataset").addEventListener("click", function () { scRunOnce(scSaveDataset); });
       wrap.querySelector("#utw-sc-cleardataset").addEventListener("click", function () {
@@ -383,15 +427,43 @@
       wrap.style.display = SC.open ? "" : "none";
     }
 
-    // 3.3 切换已存场景时自动回填其变量集；首次注入时把正在运行的状态同步回来
+    // 3.3 编辑器「未保存修改」跟踪（v1.1.22，捕获阶段监听，避免干扰 Vue 自身事件）
+    if (!page.getAttribute("data-utw-dirty-bound")) {
+      page.setAttribute("data-utw-dirty-bound", "1");
+      var onEdit = function (ev) {
+        var t = ev.target;
+        if (!t || !t.closest) return;
+        if (t.closest("#utw-sc-panel")) return;              // 面板自己的输入不算
+        if (t.matches && t.matches(".sc-bar-bd select")) return; // 切换已存场景不算编辑
+        if (!SC.dirty) { SC.dirty = true; scUpdateDirtyBadge(); }
+      };
+      page.addEventListener("input", onEdit, true);
+      page.addEventListener("change", onEdit, true);
+      page.addEventListener("click", function (ev) {
+        var t = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+        if (!t || t.closest("#utw-sc-panel")) return;
+        if (t.closest(".sc-bar-bd")) {
+          var label = (t.textContent || "").trim();
+          if (label === "保存" || label === "新建") { SC.dirty = false; scUpdateDirtyBadge(); }
+          return;
+        }
+        // 步骤区的改动按钮（添加步骤 / 上移 / 下移 / 删除）；展开折叠按钮 .sc-no 不算
+        if (t.closest(".sc-grid") && !t.classList.contains("sc-no") && !SC.dirty) {
+          SC.dirty = true; scUpdateDirtyBadge();
+        }
+      }, true);
+    }
+
+    // 3.4 切换已存场景时自动回填其变量集；首次注入时把正在运行的状态同步回来
     var sel = barBd.querySelector("select");
     if (sel && sel.getAttribute("data-utw-sc-bound") !== "1") {
       sel.setAttribute("data-utw-sc-bound", "1");
       sel.addEventListener("change", function () {
-        SC.loadedFor = ""; SC.statusText = "";
+        SC.loadedFor = ""; SC.statusText = ""; SC.dirty = false; scUpdateDirtyBadge();
         scLoadScenarioDataset(true);
       });
     }
+    scUpdateDirtyBadge();
     if (SC.open || SC.running) { scRenderStatus(); scRefreshButtons(); }
   }
 

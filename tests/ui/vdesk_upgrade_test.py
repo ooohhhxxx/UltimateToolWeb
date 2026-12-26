@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""静默自升级实测（v1.1.21）：安装版在虚拟桌面里通过本地 mock 更新源（v9.9.9，实际包为 v1.1.21 Setup）
+"""静默自升级实测（v1.1.22）：安装版在虚拟桌面里通过本地 mock 更新源（v9.9.9，实际包为 v1.1.22 Setup）
 完成 检查更新 → 下载（SHA256 校验）→ 静默安装（/SILENT /CLOSEAPPLICATIONS /RELAUNCH）→ 自动重启。
 
 用法：python vdesk_upgrade_test.py
@@ -23,7 +23,15 @@ from pathlib import Path
 from vdesk_app import PROCESS_INFORMATION, STARTUPINFOW, kernel32, user32
 
 BASE = Path(__file__).resolve().parent
-ROOT = BASE.parent.parent
+def _project_root(base: Path) -> Path:
+    """兼容仓库 tests/ui 与工作区 shots/uitest 两种布局：向上找含 dist/ 的项目根（v1.1.22）。"""
+    for cand in (base.parent.parent, base.parent.parent / "UltimateToolWeb"):
+        if (cand / "dist").is_dir():
+            return cand
+    return base.parent.parent
+
+
+ROOT = _project_root(BASE)
 SETUP = ROOT / "dist" / "UltimateToolWeb-Setup.exe"
 INSTALLED_EXE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs" / "UltimateToolWeb" / "UltimateToolWeb.exe"
 DATA = BASE / "vdesk-upgrade-data"
@@ -49,12 +57,12 @@ psapi.EnumProcesses.restype = wintypes.BOOL
 
 
 def sign_mock_manifest(m: dict) -> dict:
-    """v1.1.21 起客户端严格校验更新清单 Ed25519 签名：升级专项的本地 mock 清单必须用发布机私钥签名。
+    """v1.1.22 起客户端严格校验更新清单 Ed25519 签名：升级专项的本地 mock 清单必须用发布机私钥签名。
     私钥位于 <project>/.keys/update_ed25519.key（仅发布机本地保存，不入库）；缺失时直接终止并提示。"""
     key = SETUP.parent.parent / ".keys" / "update_ed25519.key"
     backend = SETUP.parent.parent / "backend"
     if not key.is_file():
-        raise SystemExit(f"缺少更新签名私钥 {key}：v1.1.21 起升级专项需要真实私钥为 mock 清单签名")
+        raise SystemExit(f"缺少更新签名私钥 {key}：v1.1.22 起升级专项需要真实私钥为 mock 清单签名")
     if str(backend) not in sys.path:
         sys.path.insert(0, str(backend))
     from app.services import update_sig
@@ -152,7 +160,7 @@ def main() -> int:
     manifest = {
         "version": MOCK_VERSION,
         "date": "2026-12-24",
-        "notes": "静默升级自动化测试包（实际内容为 v1.1.21 安装包）",
+        "notes": "静默升级自动化测试包（实际内容为 v1.1.22 安装包）",
         "size": len(payload),
         "sha256": sha,
         "url": "",  # 启动 HTTP 后回填
@@ -198,7 +206,7 @@ def main() -> int:
     base_url = f"http://127.0.0.1:{http_port}"
     manifest["url"] = f"{base_url}/UltimateToolWeb-Setup.exe"
     manifest["mirrors"] = [{"name": "local-mock", "url": manifest["url"]}]
-    manifest = sign_mock_manifest(manifest)  # v1.1.21：mock 清单也要带真实 Ed25519 签名
+    manifest = sign_mock_manifest(manifest)  # v1.1.22：mock 清单也要带真实 Ed25519 签名
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     shutil.rmtree(DATA, ignore_errors=True)
@@ -229,7 +237,7 @@ def main() -> int:
         old_pid = int(pi.dwProcessId)
         base = page_base_from_cdp(PORT_CDP, 45.0)
         h = health_ready(base or "", 15.0) if base else None
-        check("安装版 v1.1.21 启动并响应", bool(base) and bool(h) and h.get("version") == "1.1.21",
+        check("安装版 v1.1.22 启动并响应", bool(base) and bool(h) and h.get("version") == "1.1.22",
               f"pid={old_pid} base={base} health={h}")
 
         # 写入一个可识别的设置，升级后应保留
@@ -279,7 +287,7 @@ def main() -> int:
             s_after = api(new_base, "api/settings", timeout=5)
             check("升级后原有设置保留", s_after.get("serialHistory") == ["UPGRADE_MARKER_V115"],
                   f"serialHistory={s_after.get('serialHistory')}")
-            check("重启后版本健康检查正常", h2.get("version") == "1.1.21", f"version={h2.get('version')}")
+            check("重启后版本健康检查正常", h2.get("version") == "1.1.22", f"version={h2.get('version')}")
 
         # 7) 日志与升级日志
         app_log = (DATA / "ultimatetool_web.log").read_text(encoding="utf-8", errors="replace") if (DATA / "ultimatetool_web.log").exists() else ""
@@ -288,7 +296,7 @@ def main() -> int:
         check("应用日志记录了静默安装参数", "已启动静默安装程序" in app_log and "/SILENT" in app_log and "/CLOSEAPPLICATIONS" in app_log,
               "\n".join([l for l in app_log.splitlines() if "安装" in l or "/SILENT" in l])[:240])
         check("旧实例优雅退出并完成数据库 checkpoint", "数据库已 checkpoint 并关闭" in app_log, "")
-        check("新实例完成第二次启动", app_log.count("后端启动 v1.1.21") >= 2, f"count={app_log.count('后端启动 v1.1.21')}")
+        check("新实例完成第二次启动", app_log.count("后端启动 v1.1.22") >= 2, f"count={app_log.count('后端启动 v1.1.22')}")
         ok_up = up_log_path.exists() and len(up_log) > 200 and ("Installation process succeeded" in up_log or "successfully" in up_log.lower())
         check("Inno Setup 升级日志成功", ok_up, f"size={len(up_log)} tail={up_log.strip().splitlines()[-1][-100:] if up_log.strip() else ''}")
     finally:

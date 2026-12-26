@@ -10,7 +10,7 @@ E. 状态栏提示：修正 9 个页面的 hint 事件处理器的错误包装�
    「设置已保存」「已打开运行日志」「正在检查更新…」等提示（原版恒定显示「切换到 xx」）。
 F. 场景编排：「···」菜单里置灰项补充悬停原因（先运行/先选中/无步骤）。
 G. 轻提示 toast 停留时间 2600ms → 3200ms，便于看清。
-H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.21。
+H. 版本号字面量：自动读取 backend/app/paths.py 的 APP_VERSION，替换侧栏页脚与设置页默认 local_version（升版无需改本脚本）。
 I. SFTP 下载统一：去掉 showSaveFilePicker（小文件内存流式 + 大文件浏览器下载两套路径），
    所有文件统一走 <a download> → WebView2 系统另存为；提示文案同步调整。
 J. index.html：引入 assets/utw-v115-fix.js（设置页「备份数据库」按钮、官网打开失败提示）与
@@ -88,12 +88,18 @@ NEW_F = (
     'title:!n.steps.length?"当前没有可导出的步骤":"",action:ce}'
 )
 
-# ---------- H. 版本号字面量 1.1.20 → 1.1.21 ----------
-MARK_H = '"桌面版 · v1.1.21"'
-OLD_H1 = 'local_version:"1.1.20"'
-NEW_H1 = 'local_version:"1.1.21"'
-OLD_H2 = '"桌面版 · v1.1.20"'
-NEW_H2 = '"桌面版 · v1.1.21"'
+# ---------- H. 版本号字面量：读取 APP_VERSION 做正则替换（与版本号解耦，升版无需改本文件；v1.1.22 起） ----------
+def _app_version() -> str:
+    m = re.search(r'APP_VERSION\s*=\s*"(\d+\.\d+\.\d+)"', (ROOT / "backend" / "app" / "paths.py").read_text(encoding="utf-8"))
+    if not m:
+        raise SystemExit("无法从 backend/app/paths.py 读取 APP_VERSION")
+    return m.group(1)
+
+
+CUR_VERSION = _app_version()
+MARK_H = f'"桌面版 · v{CUR_VERSION}"'
+RE_H1 = re.compile(r'local_version:"\d+\.\d+\.\d+"')
+RE_H2 = re.compile(r'"桌面版 · v\d+\.\d+\.\d+"')
 
 # ---------- L. 场景导出 / 导入接后端（v1.1.21） ----------
 # ce()：原版是纯客户端导出（含原始 headers/凭据，不脱敏）。改为：已保存场景走脱敏导出接口，否则/失败回退原逻辑。
@@ -119,20 +125,23 @@ OLD_L = (
     '_(`已导入 ${n.steps.length} 个步骤，确认后点保存`,"ok")}catch(ae){_("导入失败："+ae.message,"err")}}'
 )
 NEW_L = (
-    # ce()：保留原「导出」入口；已保存场景走后端脱敏导出，拿到包后仍用原下载函数 Vr 与同款文件名
+    # ce()：保留原「导出」入口；已保存场景走后端脱敏导出，拿到包后仍用原下载函数 Vr 与同款文件名（v1.1.22 加固见下）
+    #  - 未保存场景或后端不可用：必须 window.confirm 二次确认才本地导出（本地导出不清敏感字段），并明确提示"未脱敏"
+    #  - 导出成功 toast 显示后端清空的敏感字段数量 secrets_scrubbed
     'function ce(){if(!n.steps.length){_("当前场景没有步骤","err");return}'
     'const L=()=>{const t={kind:"utweb-scenario",version:1,name:n.name||"未命名场景",'
     'description:n.description||"",steps:n.steps};Vr(t,`${r_(n.name,"scenario")}.json`),'
-    '_(`已导出 ${n.steps.length} 个步骤`,"ok")};'
-    'if(!n.id){L();return}'
+    '_(`已导出 ${n.steps.length} 个步骤（本地导出，未脱敏）`,"ok")};'
+    'if(!n.id){if(!window.confirm("当前场景尚未保存，无法使用后端脱敏导出。本地导出的 JSON 不会清除密码/令牌等敏感字段，仍要导出吗？"))return;L();return}'
     'fetch("/api/scenario/"+encodeURIComponent(n.id)+"/export").then(async t=>{'
     'const e=await t.json().catch(()=>({}));if(!t.ok)throw new Error(e.error||("HTTP "+t.status));return e})'
     '.then(t=>{const e={kind:"utweb-scenario",version:1,schema:t.schema||"utw.scenario/1",'
     'name:t.name||n.name||"未命名场景",description:t.description||"",steps:t.steps||[],'
-    'dataset:t.dataset||[],secrets_removed:!!t.secrets_removed};'
+    'dataset:t.dataset||[],secrets_removed:!!t.secrets_removed,secrets_scrubbed:Number(t.secrets_scrubbed)||0};'
     'Vr(e,`${r_(n.name||t.name,"scenario")}.json`),'
-    '_(`已导出 ${e.steps.length} 个步骤（敏感信息已脱敏，导出的是已保存版本）`,"ok")})'
-    '.catch(t=>{L(),_(`后端脱敏导出不可用，已回退本地导出（不含脱敏）：${t.message}`,"err")})}'
+    '_(`已导出 ${e.steps.length} 个步骤（敏感字段已脱敏 ${e.secrets_scrubbed} 项，导出的是已保存版本）`,"ok")})'
+    '.catch(t=>{if(!window.confirm("后端脱敏导出不可用（"+t.message+"）。本地导出的 JSON 不会清除密码/令牌等敏感字段，仍要导出吗？")){_(`已取消导出：${t.message}`,"err");return}'
+    'L(),_(`后端脱敏导出不可用，已回退本地导出（未脱敏）：${t.message}`,"err")})}'
     # q()：文件 → 后端导入（默认 rename 冲突策略、非法步骤计数）→ 刷新列表并载入首个导入结果
     'async function q(L){var H;const O=(H=L.target.files)==null?void 0:H[0];if(L.target.value="",!!O)try{'
     'const ae=JSON.parse(await O.text());'
@@ -248,13 +257,15 @@ def apply_js(s: str) -> tuple[str, list[str]]:
 
     # H
     if MARK_H in s:
-        msgs.append("H 版本号字面量: 已是补丁版本，跳过")
-    elif s.count(OLD_H1) == 1 and s.count(OLD_H2) == 1:
-        s = s.replace(OLD_H1, NEW_H1).replace(OLD_H2, NEW_H2)
-        msgs.append("H 版本号字面量: 1.1.20 → 1.1.21（侧栏页脚 + 设置页默认 local_version）")
+        msgs.append(f"H 版本号字面量: 已是 v{CUR_VERSION}，跳过")
+    elif len(RE_H1.findall(s)) == 1 and len(RE_H2.findall(s)) == 1:
+        old_h = f"{RE_H1.findall(s)[0]} / {RE_H2.findall(s)[0]}"
+        s = RE_H1.sub(f'local_version:"{CUR_VERSION}"', s)
+        s = RE_H2.sub(f'"桌面版 · v{CUR_VERSION}"', s)
+        msgs.append(f"H 版本号字面量: {old_h} → {CUR_VERSION}（侧栏页脚 + 设置页默认 local_version）")
     else:
         raise SystemExit(
-            f"[H] 未找到唯一的补丁锚点（local_version={s.count(OLD_H1)} footer={s.count(OLD_H2)}），前端产物版本不符"
+            f"[H] 未找到唯一的补丁锚点（local_version={len(RE_H1.findall(s))} footer={len(RE_H2.findall(s))}），前端产物版本不符"
         )
 
     # I

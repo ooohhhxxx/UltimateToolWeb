@@ -46,9 +46,23 @@ jobs:
           iss = pathlib.Path('scripts/installer.iss').read_text(encoding='utf-8-sig')
           assert ver in iss, (ver, 'not in installer.iss')
           html = pathlib.Path('frontend/v1.1.9-dist/assets/index-DXWJOkhb.js').read_text(encoding='utf-8')
-          assert f'桌面版 · v{ver}' in html, 'frontend version mismatch'
+          assert f'桌面版 · v{ver}' in html and f'local_version:"{ver}"' in html, 'frontend version mismatch'
+          upd = pathlib.Path('backend/app/services/update.py').read_text(encoding='utf-8')
+          assert f'releases/download/v{ver}/' in upd, 'update.py mirror version mismatch'
+          probe = pathlib.Path('tests/ui/probe_ver.js').read_text(encoding='utf-8')
+          assert f'v{ver}' in probe, 'probe_ver.js version mismatch'
           print('version', ver, 'consistent')
           PY
+
+      - name: Frontend patch idempotency check
+        run: |
+          python scripts/patch_frontend.py
+          python scripts/patch_frontend.py
+          git diff --exit-code -- frontend/v1.1.9-dist
+          node --check frontend/v1.1.9-dist/assets/index-DXWJOkhb.js
+          node --check frontend/v1.1.9-dist/assets/utw-ui-fix.js
+          node --check frontend/v1.1.9-dist/assets/utw-settings-fix.js
+          node --check frontend/v1.1.9-dist/assets/utw-v115-fix.js
 
   # 说明：完整 UI 回归（真实 WebView2 窗口 + 本地 mock 对端 + 虚拟桌面）需要交互式 Windows 桌面会话，
   # 不在 GitHub 托管 runner 上执行；本地运行方法见 tests/ui/README.md。

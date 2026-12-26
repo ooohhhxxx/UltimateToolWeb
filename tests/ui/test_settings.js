@@ -60,7 +60,7 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     const main0 = await page.locator('.main').innerText();
 
     // 1. 版本与后端状态
-    c.check('关于卡片显示版本 v1.1.21', main0.includes('调试工具 v1.1.21 · 桌面版') && main0.includes('正常 · v1.1.21'), (main0.match(/当前版本[\s\S]{0,80}/) || [''])[0].replace(/\n+/g, ' | '));
+    c.check('关于卡片显示版本 v1.1.22', main0.includes('调试工具 v1.1.22 · 桌面版') && main0.includes('正常 · v1.1.22'), (main0.match(/当前版本[\s\S]{0,80}/) || [''])[0].replace(/\n+/g, ' | '));
 
     // 2. 检查服务
     await clearToasts(page);
@@ -213,9 +213,9 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     let exported = null;
     if (dl) { await safeSave(dl, exportPath); exported = JSON.parse(fs.readFileSync(exportPath, 'utf8')); }
     c.check('导出配置触发下载并提示“配置已导出”', !!dl && /^debug-tool-backup-.*\.json$/.test(dl.suggestedFilename()) && !!exportToast, dl ? dl.suggestedFilename() : '无下载');
-    c.check('导出内容完整（知识库/场景/历史/运行记录/审计）且不含明文密码', !!exported && exported.app === '调试工具' && exported.version === '1.1.21' && !!exported.settings && ['records','http_form','kb_custom','scenarios','http_history','scenario_runs','audit_logs'].every((k) => k in exported) && !JSON.stringify(exported).includes('"password"'), exported ? 'keys=' + Object.keys(exported).join(',') + ' records=' + exported.records.length : '无');
+    c.check('导出内容完整（知识库/场景/历史/运行记录/审计）且不含明文密码', !!exported && exported.app === '调试工具' && exported.version === '1.1.22' && !!exported.settings && ['records','http_form','kb_custom','scenarios','http_history','scenario_runs','audit_logs'].every((k) => k in exported) && !JSON.stringify(exported).includes('"password"'), exported ? 'keys=' + Object.keys(exported).join(',') + ' records=' + exported.records.length : '无');
 
-    // 12b. 备份数据库（v1.1.21）
+    // 12b. 备份数据库（v1.1.22）
     const dbBtn = card('日志与数据').locator('button', { hasText: '备份数据库' });
     const dbBtnCount = await dbBtn.count();
     const dbDlP = page.waitForEvent('download', { timeout: 8000 }).catch(() => null);

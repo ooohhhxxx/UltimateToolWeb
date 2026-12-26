@@ -159,7 +159,7 @@ def test_update_prefers_last_good_feed(client, monkeypatch):
 
     def fake(url, timeout=8.0):
         calls.append(url)
-        return signed_manifest({"version": "1.1.21", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]})
+        return signed_manifest({"version": "1.1.22", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]})
 
     monkeypatch.setattr(update_mod, "_fetch_json", fake)
     client.post("/api/update/check", json={})
@@ -173,7 +173,7 @@ def test_update_prefers_last_good_feed(client, monkeypatch):
         calls.append(url)
         if url == "http://b":
             raise RuntimeError("b down")
-        return signed_manifest({"version": "1.1.21", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]})
+        return signed_manifest({"version": "1.1.22", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]})
 
     calls.clear()
     monkeypatch.setattr(update_mod, "_fetch_json", fake2)
