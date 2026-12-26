@@ -33,3 +33,6 @@ tests/ui/vdesk-upgrade-data/
 tests/ui/probe-tray-app/
 tests/ui/probe-tray-data/
 tests/ui/mocks/sftp_root/
+
+# 更新清单签名私钥（仅发布机本地保存，绝不入库）
+.keys/

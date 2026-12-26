@@ -32,19 +32,22 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.20/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.21/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.20：场景编排增强——场景 JSON 导出（敏感键脱敏）/导入（冲突三策略、非法步骤计数、兼容旧版 utweb-scenario 格式）；"
-    "变量集数据驱动批量运行；循环执行（固定轮次/持续运行、失败即停、间隔可被停止即时唤醒）；"
-    "场景「停止」即时打断 SSH 长命令；串口 WebSocket 广播改为事件循环队列，不再轮询占线程。"
+    "v1.1.21：场景页补全——「导出场景」走脱敏接口（敏感键置空）、「导入场景」走后端入库（同名自动改名、非法步骤计数、兼容旧版文件）；"
+    "新增批量/循环运行面板（变量集 dataset、轮次/间隔/失败即停、停止、保存变量集、执行汇总）；"
+    "更新清单增加 Ed25519 签名，客户端强制验签，未签名或被篡改的清单源直接跳过。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。
 DEFAULT_SIZE = 0
 DEFAULT_SHA256 = ""
 CHECK_TIMEOUT = 12.0
+# 更新清单验签公钥（Ed25519 raw 32 字节 base64，v1.1.21）：对应私钥只保存在发布机 .keys/update_ed25519.key。
+# 清单签名校验不通过或未签名的源会被视为不可用并继续探测其余源；轮换密钥时替换为新的公钥。
+MANIFEST_PUBKEY_B64 = "ELzIx6C3Q1w9eWVlumcUfaRdHMWt3nGnBMCP8M/LQJI="
 FEED_PREF_KEY = "update.last_good_feed"
 FEED_PREF_GRACE = 1.2
 DOWNLOAD_ATTEMPTS = 2
@@ -82,6 +85,19 @@ def _fetch_json(url: str, timeout: float = CHECK_TIMEOUT) -> dict:
 
 class RangeNotSatisfiable(Exception):
     """本地残片长度超出远端文件（或 Range 无效），需要清空后从头下载。"""
+
+
+def _verify_manifest(manifest: dict) -> None:
+    """校验 version.json 的 Ed25519 签名（v1.1.21，严格模式：无签名也拒绝）。
+
+    独立函数便于测试替换/注入测试公钥；失败抛 ValueError，由 _check_worker 计为该源失败并尝试下一源。
+    """
+    from . import update_sig
+
+    try:
+        update_sig.verify_manifest(manifest, MANIFEST_PUBKEY_B64)
+    except ValueError as e:
+        raise ValueError(f"清单签名校验失败：{e}") from None
 
 
 def _download_file(url: str, dest: str, on_progress=None, timeout: float = 30.0, resume: bool = True) -> None:
@@ -310,7 +326,9 @@ class UpdateManager:
 
         def probe(url: str) -> None:
             try:
-                result.put(("ok", url, _fetch_json(url)))
+                data = _fetch_json(url)
+                _verify_manifest(data)
+                result.put(("ok", url, data))
             except Exception as e:  # noqa: BLE001
                 result.put(("err", url, str(e) or e.__class__.__name__))
 

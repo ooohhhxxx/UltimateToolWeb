@@ -1,6 +1,8 @@
-# UltimateToolWeb — 调试工具（v1.1.20 场景编排增强版）
+# UltimateToolWeb — 调试工具（v1.1.21 场景页补全与清单签名版）
 
-> **当前发布版本：v1.1.20**（2026-12-26，场景编排增强版：新增场景 JSON 导出（敏感键脱敏）与导入（冲突三策略 rename/overwrite/skip、非法步骤计数、兼容原版网页端 `utweb-scenario` 文件，整批单事务落库）；场景变量集 `dataset` 数据驱动批量运行并输出每次执行汇总（报告含批量汇总表、密码类变量掩码）；循环执行（`loop.times` 固定轮次 / 0 表示持续运行、`interval_ms` 间隔、`stop_on_fail` 失败即停、上限 500 次执行）；场景「停止」可即时打断 SSH 长命令步骤（`ssh.exec(stop_evt=...)`）；串口 WebSocket 广播改为 `call_soon_threadsafe + asyncio.Queue`，不再每 0.5s 轮询占用线程。前端 UI 入口本期未改动，原版自带的「导出/导入场景」仍为客户端本地文件方式）。
+> **当前发布版本：v1.1.21**（2026-12-26，场景页补全与更新清单签名版：场景编排页「导出场景」改走后端脱敏接口——已保存场景导出时清空 Authorization/password/token 等敏感键值并标记 `secrets_removed`，未保存/接口失败自动回退本地导出；「导入场景」改走后端入库——同名自动改名「（导入）」、非法步骤丢弃并计数、兼容旧版 `utweb-scenario` 文件、单事务落库；新增「批量 / 循环」运行面板——变量集 dataset（每行 `k=v, k=v` 或 JSON 数组）批量运行、循环轮次（0=持续运行）/轮间隔/失败即停、停止、保存变量集到场景、自绘每次执行汇总表；更新清单启用 Ed25519 签名——`version.json` 含 `alg/sig`，客户端内置公钥强制验签（未签名或篡改的源直接跳过，无跳过开关），新增 `scripts/sign_version.py` 签名/校验工具与 `services/update_sig.py`）。
+>
+> **v1.1.20**（2026-12-26，场景编排增强版（后端能力）：场景 JSON 导出（敏感键脱敏）与导入（冲突三策略 rename/overwrite/skip、非法步骤计数、兼容旧版 `utweb-scenario` 文件、单事务）；变量集 `dataset` 数据驱动批量运行与执行汇总；循环执行（固定轮次/持续运行、失败即停、上限 500 次）；场景「停止」即时打断 SSH 长命令；串口 WebSocket 广播改事件循环队列）。
 >
 > **v1.1.19**（2026-12-24，工程化整理版：拆分 `desktop.py` 与 `ssh.py` 热点——Win32 窗口/互斥量独立为 `app/winapi.py`，SFTP 操作拆为 `app/services/sftp_ops.py` 混入类；前端补充脚本统一命名为 `utw-ui-fix.js` 并修正补丁文档；UI 自动化测试与模拟对端迁入仓库 `tests/ui` 并接入 GitHub Actions CI（后端 pytest + 语法/版本一致性检查）；版本检查探针改为强断言；新增 `SECURITY.md` 代码签名与更新签名评估）。
 >
@@ -55,8 +57,8 @@ UltimateToolWeb/
       paths.py               资源目录、数据目录（%APPDATA%/UltimateToolWeb，UTW_DATA_DIR 可覆盖）
       store.py               SQLite 存储层（kv / records / kb_custom / scenarios / http_history / scenario_runs / audit_logs）+ 默认设置
       data/                  内置数据：kb_builtin.json（13 条知识库）、http_templates.json（4 个 RCS 模板）
-      services/              audit / ssh / modbus / s7 / serial_service / kb / http_client / scenario / update
-    tests/                   pytest（74 项，含接口契约 / 功能 / SQLite 存储 / v1.1.15~v1.1.20 新能力，全部用假客户端或本地 mock，不依赖真实设备）
+      services/              audit / ssh / modbus / s7 / serial_service / kb / http_client / scenario / update / update_sig
+    tests/                   pytest（82 项，含接口契约 / 功能 / SQLite 存储 / 清单验签 / v1.1.15~v1.1.21 新能力，全部用假客户端或本地 mock，不依赖真实设备）
   frontend/
     v1.1.9-dist/             原版 v1.1.9 前端构建产物（发布默认使用）
     src/                     自研 Vue3 界面（可选，默认不构建）
@@ -66,6 +68,7 @@ UltimateToolWeb/
     build_release.bat        一键构建：前端补丁 → backend/static → PyInstaller → Setup.exe
     build_installer.bat      调用 Inno Setup 生成 dist\UltimateToolWeb-Setup.exe
     installer.iss            Inno Setup 安装包脚本（与旧版相同 AppId/安装目录/快捷方式）
+    sign_version.py          更新清单 Ed25519 签名 / 校验（私钥在 .keys/update_ed25519.key，不入库）
     installer/ChineseSimplified.isl  安装向导简体中文语言文件
   UltimateToolWeb.spec       PyInstaller 配置（打包 static 与 app/data）
   requirements.txt           后端依赖

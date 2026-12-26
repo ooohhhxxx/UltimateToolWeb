@@ -17,6 +17,7 @@ import pytest
 
 from app import db, store
 from app.services import update as update_mod
+from sig_helpers import TEST_PUB_B64, signed_manifest
 
 
 # ---------------- 在线更新 ----------------
@@ -116,12 +117,13 @@ def test_download_416_restarts_from_scratch(tmp_path):
 
 def test_update_download_retries_and_reuses_part(client, monkeypatch):
     monkeypatch.setattr(update_mod, "manager", update_mod.UpdateManager())
+    monkeypatch.setattr(update_mod, "MANIFEST_PUBKEY_B64", TEST_PUB_B64)
     mgr = update_mod.manager
     monkeypatch.setattr(mgr, "feeds", lambda: ["http://feed/version.json"])
     payload = b"hello-" * 100
     sha = hashlib.sha256(payload).hexdigest()
-    manifest = {"version": "9.9.9", "notes": "n", "size": len(payload), "sha256": sha,
-                "url": "http://mirror/Setup.exe"}
+    manifest = signed_manifest({"version": "9.9.9", "notes": "n", "size": len(payload), "sha256": sha,
+                "url": "http://mirror/Setup.exe"})
     monkeypatch.setattr(update_mod, "_fetch_json", lambda url, timeout=8.0: manifest)
     client.post("/api/update/check", json={})
     st = _wait_update(lambda s: s["state"] != "checking")
@@ -149,6 +151,7 @@ def test_update_download_retries_and_reuses_part(client, monkeypatch):
 
 def test_update_prefers_last_good_feed(client, monkeypatch):
     monkeypatch.setattr(update_mod, "manager", update_mod.UpdateManager())
+    monkeypatch.setattr(update_mod, "MANIFEST_PUBKEY_B64", TEST_PUB_B64)
     mgr = update_mod.manager
     monkeypatch.setattr(mgr, "feeds", lambda: ["http://a", "http://b"])
     store.set_preference(update_mod.FEED_PREF_KEY, "http://b")
@@ -156,7 +159,7 @@ def test_update_prefers_last_good_feed(client, monkeypatch):
 
     def fake(url, timeout=8.0):
         calls.append(url)
-        return {"version": "1.1.20", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]}
+        return signed_manifest({"version": "1.1.21", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]})
 
     monkeypatch.setattr(update_mod, "_fetch_json", fake)
     client.post("/api/update/check", json={})
@@ -170,7 +173,7 @@ def test_update_prefers_last_good_feed(client, monkeypatch):
         calls.append(url)
         if url == "http://b":
             raise RuntimeError("b down")
-        return {"version": "1.1.20", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]}
+        return signed_manifest({"version": "1.1.21", "notes": "x", "size": 1, "sha256": "y", "mirrors": ["http://m"]})
 
     calls.clear()
     monkeypatch.setattr(update_mod, "_fetch_json", fake2)

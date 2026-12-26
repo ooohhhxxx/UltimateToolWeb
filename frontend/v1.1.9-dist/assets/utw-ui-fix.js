@@ -1,6 +1,8 @@
 /* 前端 DOM 补充脚本（原 utw-v116-fix.js，v1.1.19 起改名 utw-ui-fix.js；只操作 DOM / 不改打包产物）：
  * 1) 设置页日志说明与 v1.1.15 起的 2MB 轮转 / 启动清理 实际行为对齐
  * 2) 关闭窗口行为说明与 v1.1.17 起的真实系统托盘实现对齐（保留「最小化到托盘」选项）
+ * 3) 场景编排页注入「批量 / 循环」运行面板：变量集 dataset 批量运行、循环轮次/间隔/失败即停、
+ *    停止、保存变量集到场景，并自绘运行状态与每次执行汇总（v1.1.21）
  */
 (function () {
   function fixRows() {
@@ -43,6 +45,356 @@
     }
   }
 
+  /* ---------------------------------------------------------------------------
+   * 3) 场景编排：批量 / 循环运行面板（v1.1.21，纯 DOM 注入，不改原版 Vue 模板）
+   *    - 按「已保存的场景」运行（编辑器里改了步骤请先点原「保存」）
+   *    - 支持变量集 dataset 批量、循环轮次/间隔/失败即停；自行轮询 /api/scenario/status
+   *      并在面板内绘制每次执行汇总（不依赖原页面运行状态，原页面状态仍照常显示最后一次普通运行）
+   * ------------------------------------------------------------------------- */
+  var SC = {
+    open: false, boundSel: false,
+    mode: "single", times: "1", interval: "0", stopOnFail: true, datasetText: "",
+    run: null, running: false, busy: false, poll: null, notifiedId: "", statusText: "", loadedFor: ""
+  };
+
+  function scEsc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function scToast(msg, kind) {
+    try {
+      var box = document.getElementById("toasts");
+      if (!box) return;
+      var d = document.createElement("div");
+      d.className = "toast " + (kind === "err" ? "err" : "ok");
+      d.textContent = msg;
+      box.appendChild(d);
+      setTimeout(function () { try { box.removeChild(d); } catch (e) {} }, 3200);
+    } catch (e) {}
+  }
+
+  function scPage() { return document.getElementById("page-scenario"); }
+  function scSelectedId() {
+    var page = scPage();
+    if (!page) return "";
+    var sel = page.querySelector(".sc-bar-bd select");
+    return sel ? String(sel.value || "") : "";
+  }
+  function scEl(id) { var page = scPage(); return page ? page.querySelector("#" + id) : null; }
+
+  // 解析变量集文本：JSON 数组，或每行一组 "k=v, k=v"
+  function scParseDataset(text) {
+    var t = String(text == null ? "" : text).trim();
+    if (!t) return { list: [], error: "" };
+    var NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+    if (t.charAt(0) === "[") {
+      var arr;
+      try { arr = JSON.parse(t); } catch (e) { return { list: [], error: "变量集 JSON 解析失败：" + e.message }; }
+      if (!Array.isArray(arr)) return { list: [], error: "变量集 JSON 必须是数组，例如 [{\"ms\":\"10\"}]" };
+      var out = [];
+      for (var i = 0; i < arr.length; i++) {
+        var g = arr[i];
+        if (!g || typeof g !== "object" || Array.isArray(g)) return { list: [], error: "第 " + (i + 1) + " 组不是对象" };
+        var o = {}, ks = Object.keys(g);
+        for (var k = 0; k < ks.length; k++) {
+          if (!NAME_RE.test(ks[k])) return { list: [], error: "第 " + (i + 1) + " 组变量名不合法：" + ks[k] };
+          o[ks[k]] = g[ks[k]];
+        }
+        out.push(o);
+      }
+      return { list: out, error: "" };
+    }
+    var lines = t.split(/\r?\n/), res = [];
+    for (var n = 0; n < lines.length; n++) {
+      var line = lines[n].trim();
+      if (!line) continue;
+      var parts = line.split(/[,，]/), obj = {}, got = 0;
+      for (var p = 0; p < parts.length; p++) {
+        var seg = parts[p].trim();
+        if (!seg) continue;
+        var eq = seg.indexOf("=");
+        if (eq <= 0) return { list: [], error: "变量集第 " + (n + 1) + " 行格式应为 k=v（多个用逗号分隔）：" + line };
+        var key = seg.slice(0, eq).trim(), val = seg.slice(eq + 1).trim();
+        if (!NAME_RE.test(key)) return { list: [], error: "变量集第 " + (n + 1) + " 行变量名不合法：" + key };
+        if ((val.charAt(0) === '"' && val.charAt(val.length - 1) === '"') ||
+            (val.charAt(0) === "'" && val.charAt(val.length - 1) === "'")) val = val.slice(1, -1);
+        obj[key] = val; got++;
+      }
+      if (!got) return { list: [], error: "变量集第 " + (n + 1) + " 行没有可识别的变量" };
+      res.push(obj);
+    }
+    return { list: res, error: "" };
+  }
+
+  function scDatasetToText(list) {
+    if (!Array.isArray(list) || !list.length) return "";
+    var simple = true, lines = [];
+    for (var i = 0; i < list.length; i++) {
+      var g = list[i] || {}, ks = Object.keys(g), ps = [];
+      for (var k = 0; k < ks.length; k++) {
+        var v = String(g[ks[k]] == null ? "" : g[ks[k]]);
+        if (/[,，=\r\n"']/.test(v)) simple = false;
+        ps.push(ks[k] + "=" + v);
+      }
+      lines.push(ps.join(", "));
+    }
+    return simple ? lines.join("\n") : JSON.stringify(list);
+  }
+
+  function scVerdict(v) {
+    return { pass: "通过", fail: "有失败", stopped: "已停止", running: "运行中", ok: "通过" }[v] || v || "未知";
+  }
+
+  function scRenderStatus() {
+    var st = scEl("utw-sc-status"), res = scEl("utw-sc-results");
+    if (!st || !res) return;
+    var run = SC.run, txt = SC.statusText || "";
+    if (run) {
+      var items = run.items || [];
+      if (SC.running) {
+        var cur = run.current || {};
+        txt = "运行中：第 " + (cur.round || 1) + " 轮" + (cur.case ? " · 第 " + cur.case + " 组" : "") +
+          " · 已执行 " + (run.executions_done || 0) + "/" + (run.executions_planned == null ? "∞" : run.executions_planned) +
+          " 次 · 通过 " + (run.passed || 0) + " · 失败 " + (run.failed || 0);
+      } else if (!txt) {
+        txt = "已结束：" + scVerdict(run.verdict) + " · 执行 " + (run.executions_done || items.length || 0) +
+          " 次 · 通过 " + (run.passed || 0) + " · 失败 " + (run.failed || 0) +
+          " · 用时 " + (run.duration_ms || 0) + " ms" + (run.note ? " · " + run.note : "");
+      }
+    }
+    st.textContent = txt;
+    if (!run || !items.length) { res.innerHTML = ""; return; }
+    var show = items.length > 80 ? items.slice(items.length - 80) : items;
+    var h = '<table style="width:100%;border-collapse:collapse;font-size:12px">' +
+      '<thead><tr style="text-align:left;opacity:.72"><th>#</th><th>轮次</th><th>数据组</th><th>结果</th><th>通过</th><th>失败</th><th>用时(ms)</th><th>首个失败步骤 / 错误</th></tr></thead><tbody>';
+    for (var i = 0; i < show.length; i++) {
+      var it = show[i] || {};
+      var bad = it.failed_step || it.error ? (it.failed_step || "") + (it.error ? "：" + it.error : "") : "-";
+      h += '<tr style="border-top:1px solid rgba(128,128,128,.25)"><td>' + scEsc(it.index) + '</td><td>' + scEsc(it.round) +
+        '</td><td>' + (it.case ? scEsc(it.case) : "-") + "</td><td>" + scEsc(scVerdict(it.verdict)) + "</td><td>" +
+        scEsc(it.passed || 0) + "</td><td>" + scEsc(it.failed || 0) + "</td><td>" + scEsc(it.duration_ms || 0) +
+        "</td><td>" + scEsc(bad).slice(0, 160) + "</td></tr>";
+    }
+    res.innerHTML = h + "</tbody></table>";
+  }
+
+  function scRefreshButtons() {
+    var bRun = scEl("utw-sc-run"), bStop = scEl("utw-sc-stop");
+    if (bRun) bRun.disabled = !!(SC.busy || SC.running);
+    if (bStop) bStop.disabled = !SC.running;
+  }
+
+  function scApplyRun(st) {
+    SC.running = !!st.running;
+    if (st.run) SC.run = st.run;
+    if (!SC.running && SC.statusText && SC.statusText.indexOf("正在停止") === 0) SC.statusText = "";
+    scRenderStatus();
+    scRefreshButtons();
+    if (!st.running && SC.poll) { clearTimeout(SC.poll); SC.poll = null; }
+    if (!st.running && SC.run && SC.run.id && SC.notifiedId !== SC.run.id) {
+      SC.notifiedId = SC.run.id;
+      if (SC.run.verdict === "pass") scToast("场景运行通过", "ok");
+      else if (SC.run.verdict === "fail") scToast("场景有 " + (SC.run.failed || 0) + " 步失败", "err");
+      else if (SC.run.verdict === "stopped") scToast("场景已停止", "ok");
+    }
+  }
+
+  function scPoll() {
+    SC.poll = null;
+    fetch("/api/scenario/status").then(function (r) { return r.json(); }).then(function (st) {
+      scApplyRun(st || {});
+      if (SC.running) SC.poll = setTimeout(scPoll, 400);
+    }).catch(function () {
+      if (SC.running) SC.poll = setTimeout(scPoll, 800);
+    });
+  }
+
+  function scEnsurePolling() {
+    if (!SC.poll) SC.poll = setTimeout(scPoll, 120);
+  }
+
+  function scReadInputs() {
+    var mb = scEl("utw-sc-mode-batch"), ms = scEl("utw-sc-mode-single"),
+        t = scEl("utw-sc-times"), iv = scEl("utw-sc-interval"),
+        sf = scEl("utw-sc-stoponfail"), ds = scEl("utw-sc-dataset");
+    if (mb && ms) SC.mode = mb.checked ? "batch" : "single";
+    if (t) SC.times = String(t.value);
+    if (iv) SC.interval = String(iv.value);
+    if (sf) SC.stopOnFail = !!sf.checked;
+    if (ds) SC.datasetText = String(ds.value || "");
+  }
+
+  function scSetStatus(text, kind) {
+    SC.statusText = text || "";
+    scRenderStatus();
+    if (kind) scToast(text, kind);
+  }
+
+  function scLoadScenarioDataset(force) {
+    var sid = scSelectedId(), ds = scEl("utw-sc-dataset");
+    if (!sid) { if (ds) ds.value = ""; SC.datasetText = ""; SC.loadedFor = ""; return; }
+    if (!force && SC.loadedFor === sid) return; // 已为该场景加载过，避免面板重开时覆盖尚未保存的输入
+    SC.loadedFor = sid;
+    fetch("/api/scenario/" + encodeURIComponent(sid)).then(function (r) { return r.ok ? r.json() : null; }).then(function (sc) {
+      if (!sc || scSelectedId() !== sid) return;
+      SC.datasetText = scDatasetToText(sc.dataset || []);
+      var el = scEl("utw-sc-dataset");
+      if (el) el.value = SC.datasetText;
+    }).catch(function () {});
+  }
+
+  function scStart() {
+    if (SC.busy || SC.running) return;
+    var sid = scSelectedId();
+    if (!sid) { scSetStatus("请先保存并选中一个场景，再使用批量 / 循环运行", "err"); return; }
+    scReadInputs();
+    var parsed = scParseDataset(SC.datasetText);
+    if (parsed.error) { scSetStatus("变量集有误：" + parsed.error, "err"); return; }
+    if (SC.mode === "batch" && !parsed.list.length) { scSetStatus("批量模式需要至少一行变量集（例如 ms=10）", "err"); return; }
+    var times = parseInt(SC.times, 10), interval = parseInt(SC.interval, 10);
+    if (isNaN(times) || times < 0 || times > 500) { scSetStatus("循环次数需为 0~500 的整数（0 表示持续运行直到停止或失败）", "err"); return; }
+    if (isNaN(interval) || interval < 0 || interval > 3600000) { scSetStatus("轮间隔需为 0~3600000 的整数（毫秒）", "err"); return; }
+    SC.busy = true; SC.statusText = "正在读取已保存的场景…"; scRenderStatus(); scRefreshButtons();
+    fetch("/api/scenario/" + encodeURIComponent(sid)).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j;
+      });
+    }).then(function (sc) {
+      var body = { scenario: sc, mode: SC.mode };
+      if (SC.mode === "batch") body.dataset = parsed.list;
+      // times=1 且间隔 0 且失败即停时，不带 loop，与普通运行等价
+      if (times !== 1 || interval > 0 || !SC.stopOnFail) body.loop = { times: times, interval_ms: interval, stop_on_fail: SC.stopOnFail };
+      return fetch("/api/scenario/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); });
+    }).then(function (j) {
+      SC.busy = false; SC.running = true; SC.notifiedId = "";
+      SC.run = { id: j.run_id, verdict: "running", steps: [], items: [], total: 0, passed: 0, failed: 0, executions_done: 0, current: null };
+      SC.statusText = "";
+      scRenderStatus(); scRefreshButtons();
+      SC.poll = setTimeout(scPoll, 250);
+    }).catch(function (e) {
+      SC.busy = false; scSetStatus("启动失败：" + e.message, "err"); scRefreshButtons();
+    });
+  }
+
+  function scStop() {
+    fetch("/api/scenario/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+      .then(function () { SC.statusText = "正在停止…"; scRenderStatus(); scEnsurePolling(); })
+      .catch(function (e) { scSetStatus("停止失败：" + e.message, "err"); });
+  }
+
+  function scSaveDataset() {
+    var sid = scSelectedId();
+    if (!sid) { scSetStatus("请先保存并选中一个场景", "err"); return; }
+    scReadInputs();
+    var parsed = scParseDataset(SC.datasetText);
+    if (parsed.error) { scSetStatus("变量集有误：" + parsed.error, "err"); return; }
+    fetch("/api/scenario/" + encodeURIComponent(sid)).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; });
+    }).then(function (sc) {
+      return fetch("/api/scenario/save", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: sc.id, name: sc.name, description: sc.description || "", steps: sc.steps || [], dataset: parsed.list }) });
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; });
+    }).then(function () {
+      SC.datasetText = scDatasetToText(parsed.list);
+      var el = scEl("utw-sc-dataset"); if (el) el.value = SC.datasetText;
+      scSetStatus("变量集已保存到场景（" + parsed.list.length + " 组）", "ok");
+    }).catch(function (e) { scSetStatus("保存变量集失败：" + e.message, "err"); });
+  }
+
+  function scRunOnce(fn) { try { fn(); } catch (e) { scSetStatus("操作失败：" + e.message, "err"); } }
+
+  function injectScenarioPanel() {
+    var page = scPage();
+    if (!page) return;
+    var barBd = page.querySelector(".sc-bar-bd");
+    if (!barBd) return;
+
+    // 3.1 工具条按钮：「停止」右侧插入「批量 / 循环」
+    if (!page.querySelector("#utw-sc-batch-btn")) {
+      var btn = document.createElement("button");
+      btn.type = "button"; btn.id = "utw-sc-batch-btn"; btn.className = "btn sm";
+      btn.textContent = "批量 / 循环";
+      btn.title = "使用变量集批量运行，或按轮次循环执行已保存的场景";
+      btn.addEventListener("click", function () {
+        SC.open = !SC.open;
+        var p = scEl("utw-sc-panel"); if (p) p.style.display = SC.open ? "" : "none";
+        if (SC.open) {
+          scLoadScenarioDataset();
+          scRenderStatus(); scRefreshButtons(); scEnsurePolling();
+        }
+      });
+      var stopBtn = null, bs = barBd.querySelectorAll("button");
+      for (var i = 0; i < bs.length; i++) { if (bs[i].textContent.trim() === "停止") { stopBtn = bs[i]; break; } }
+      if (stopBtn) stopBtn.parentNode.insertBefore(btn, stopBtn.nextSibling);
+      else barBd.appendChild(btn);
+    }
+
+    // 3.2 面板：插在场景工具条卡片之后
+    if (!page.querySelector("#utw-sc-panel")) {
+      var wrap = document.createElement("div");
+      wrap.id = "utw-sc-panel"; wrap.className = "card";
+      wrap.style.cssText = "margin-top:10px;display:none";
+      wrap.innerHTML =
+        '<div class="card-bd" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end">' +
+        // 运行模式用单选按钮而不是 select：避免打乱页面内既有的 select 序号（原版步骤类型 select 是第 2 个）
+        '<div class="fld" style="min-width:160px">运行模式<div style="display:flex;gap:12px;align-items:center;height:30px;font-size:13px">' +
+        '<label style="display:flex;gap:4px;align-items:center"><input type="radio" name="utw-sc-mode" id="utw-sc-mode-single" value="single">单次</label>' +
+        '<label style="display:flex;gap:4px;align-items:center"><input type="radio" name="utw-sc-mode" id="utw-sc-mode-batch" value="batch">批量（变量集）</label>' +
+        "</div></div>" +
+        '<label class="fld" style="width:110px">循环次数(0=持续)<input id="utw-sc-times" class="inp" type="number" min="0" max="500" step="1"></label>' +
+        '<label class="fld" style="width:110px">轮间隔(ms)<input id="utw-sc-interval" class="inp" type="number" min="0" step="50"></label>' +
+        '<label style="display:flex;gap:6px;align-items:center;height:32px;font-size:13px"><input id="utw-sc-stoponfail" type="checkbox">失败即停</label>' +
+        '<div style="flex:1 1 100%">' +
+        '<div style="font-size:12px;opacity:.72;margin-bottom:4px">变量集（批量模式使用；每行一组：k=v, k=v；也可粘贴 JSON 数组）。按已保存的场景运行，修改步骤后请先点「保存」。</div>' +
+        '<textarea id="utw-sc-dataset" class="inp" rows="3" style="width:100%;resize:vertical;font-family:Consolas,monospace" placeholder="ms=10&#10;ms=20&#10;或 [{&quot;ms&quot;:&quot;10&quot;},{&quot;ms&quot;:&quot;20&quot;}]"></textarea>' +
+        "</div>" +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button type="button" id="utw-sc-run" class="btn primary sm">按此参数运行</button>' +
+        '<button type="button" id="utw-sc-stop" class="btn sm" disabled>停止</button>' +
+        '<button type="button" id="utw-sc-savedataset" class="btn sm">保存变量集到场景</button>' +
+        '<button type="button" id="utw-sc-cleardataset" class="btn sm">清空变量集</button>' +
+        "</div>" +
+        '<div id="utw-sc-status" style="flex:1 1 100%;font-size:13px;min-height:20px"></div>' +
+        '<div id="utw-sc-results" style="flex:1 1 100%;max-height:240px;overflow:auto"></div>' +
+        "</div>";
+      var bar = page.querySelector(".sc-bar");
+      if (bar && bar.parentNode) bar.parentNode.insertBefore(wrap, bar.nextSibling);
+      else page.insertBefore(wrap, page.firstChild);
+
+      // 恢复上次输入状态
+      var mb = wrap.querySelector("#utw-sc-mode-batch"), ms = wrap.querySelector("#utw-sc-mode-single"),
+          t = wrap.querySelector("#utw-sc-times"),
+          iv = wrap.querySelector("#utw-sc-interval"), sf = wrap.querySelector("#utw-sc-stoponfail"),
+          ds = wrap.querySelector("#utw-sc-dataset");
+      mb.checked = SC.mode === "batch"; ms.checked = SC.mode !== "batch";
+      t.value = SC.times; iv.value = SC.interval; sf.checked = !!SC.stopOnFail;
+      ds.value = SC.datasetText;
+      wrap.querySelector("#utw-sc-run").addEventListener("click", function () { scRunOnce(scStart); });
+      wrap.querySelector("#utw-sc-stop").addEventListener("click", function () { scRunOnce(scStop); });
+      wrap.querySelector("#utw-sc-savedataset").addEventListener("click", function () { scRunOnce(scSaveDataset); });
+      wrap.querySelector("#utw-sc-cleardataset").addEventListener("click", function () {
+        ds.value = ""; SC.datasetText = ""; scSetStatus("已清空变量集（点「保存变量集到场景」后才会写入场景）", "");
+      });
+      ds.addEventListener("input", function () { SC.datasetText = ds.value; });
+      wrap.style.display = SC.open ? "" : "none";
+    }
+
+    // 3.3 切换已存场景时自动回填其变量集；首次注入时把正在运行的状态同步回来
+    var sel = barBd.querySelector("select");
+    if (sel && sel.getAttribute("data-utw-sc-bound") !== "1") {
+      sel.setAttribute("data-utw-sc-bound", "1");
+      sel.addEventListener("change", function () {
+        SC.loadedFor = ""; SC.statusText = "";
+        scLoadScenarioDataset(true);
+      });
+    }
+    if (SC.open || SC.running) { scRenderStatus(); scRefreshButtons(); }
+  }
+
   var pending = false;
   function schedule() {
     if (pending) return;
@@ -50,6 +402,7 @@
     (window.requestAnimationFrame || window.setTimeout)(function () {
       pending = false;
       fixRows();
+      injectScenarioPanel();
     }, 0);
   }
 
@@ -59,7 +412,7 @@
       subtree: true
     });
   } catch (e) {}
-  window.addEventListener("hashchange", schedule);
+  window.addEventListener("hashchange", function () { schedule(); scEnsurePolling(); });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", schedule);
   else schedule();
 })();

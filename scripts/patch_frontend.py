@@ -10,12 +10,16 @@ E. 状态栏提示：修正 9 个页面的 hint 事件处理器的错误包装�
    「设置已保存」「已打开运行日志」「正在检查更新…」等提示（原版恒定显示「切换到 xx」）。
 F. 场景编排：「···」菜单里置灰项补充悬停原因（先运行/先选中/无步骤）。
 G. 轻提示 toast 停留时间 2600ms → 3200ms，便于看清。
-H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.20。
+H. 版本号字面量：侧栏页脚与设置页默认 local_version 更新为 1.1.21。
 I. SFTP 下载统一：去掉 showSaveFilePicker（小文件内存流式 + 大文件浏览器下载两套路径），
    所有文件统一走 <a download> → WebView2 系统另存为；提示文案同步调整。
 J. index.html：引入 assets/utw-v115-fix.js（设置页「备份数据库」按钮、官网打开失败提示）与
    assets/utw-ui-fix.js（原 utw-v116-fix.js：日志说明文案、恢复「最小化到托盘」选项与说明；
    v1.1.19 起统一命名为 utw-ui-fix.js，旧标签会自动迁移）。
+L. 场景「导出场景」改走 GET /api/scenario/{id}/export（已保存场景，敏感键值脱敏），未保存或后端失败时回退
+   原版本地导出并提示不脱敏；「导入场景」改走 POST /api/scenario/import（同名自动改名入库、非法步骤计数、
+   兼容旧版 utweb-scenario 文件），导入后刷新列表并载入首个场景（v1.1.21）。
+M. 批量 / 循环运行面板由 assets/utw-ui-fix.js 以纯 DOM 方式注入场景页（不改 Vue 模板），本脚本不涉及。
 
 用法：python scripts/patch_frontend.py [dist_dir]
 默认 dist_dir = frontend/v1.1.9-dist
@@ -84,12 +88,66 @@ NEW_F = (
     'title:!n.steps.length?"当前没有可导出的步骤":"",action:ce}'
 )
 
-# ---------- H. 版本号字面量 1.1.19 → 1.1.20 ----------
-MARK_H = '"桌面版 · v1.1.20"'
-OLD_H1 = 'local_version:"1.1.19"'
-NEW_H1 = 'local_version:"1.1.20"'
-OLD_H2 = '"桌面版 · v1.1.19"'
-NEW_H2 = '"桌面版 · v1.1.20"'
+# ---------- H. 版本号字面量 1.1.20 → 1.1.21 ----------
+MARK_H = '"桌面版 · v1.1.21"'
+OLD_H1 = 'local_version:"1.1.20"'
+NEW_H1 = 'local_version:"1.1.21"'
+OLD_H2 = '"桌面版 · v1.1.20"'
+NEW_H2 = '"桌面版 · v1.1.21"'
+
+# ---------- L. 场景导出 / 导入接后端（v1.1.21） ----------
+# ce()：原版是纯客户端导出（含原始 headers/凭据，不脱敏）。改为：已保存场景走脱敏导出接口，否则/失败回退原逻辑。
+MARK_L = '"/api/scenario/"+encodeURIComponent(n.id)+"/export"'
+OLD_L = (
+    'function ce(){if(!n.steps.length){_("当前场景没有步骤","err");return}'
+    'const L={kind:"utweb-scenario",version:1,name:n.name||"未命名场景",description:n.description||"",steps:n.steps};'
+    'Vr(L,`${r_(n.name,"scenario")}.json`),_(`已导出 ${n.steps.length} 个步骤`,"ok")}'
+    'async function q(L){var H;const O=(H=L.target.files)==null?void 0:H[0];if(L.target.value="",!!O)try{'
+    'const ae=JSON.parse(await O.text());'
+    'if((ae==null?void 0:ae.kind)!=="utweb-scenario"||!Array.isArray(ae.steps)){'
+    '_("不是有效的场景文件（需用本工具导出的 JSON）","err");return}'
+    'n.id="",n.name=ae.name||"导入的场景",n.description=ae.description||"",'
+    'n.steps=ae.steps.map(U=>({id:Math.random().toString(36).slice(2,10),'
+    'type:typeof(U==null?void 0:U.type)=="string"&&U.type?U.type:"ssh_exec",'
+    'name:(U==null?void 0:U.name)||J((U==null?void 0:U.type)||"ssh_exec"),'
+    'params:U!=null&&U.params&&typeof U.params=="object"?{...U.params}:{},'
+    'save_as:(U==null?void 0:U.save_as)||"",'
+    'expect:{op:"",value:"",value2:"",...U!=null&&U.expect&&typeof U.expect=="object"?U.expect:{}},'
+    'retries:Number(U==null?void 0:U.retries)||0,timeout:Number(U==null?void 0:U.timeout)||10,'
+    'continue_on_fail:!!(U!=null&&U.continue_on_fail),enabled:(U==null?void 0:U.enabled)!==!1,'
+    'note:(U==null?void 0:U.note)||""})),c.value=null,C.value="",'
+    '_(`已导入 ${n.steps.length} 个步骤，确认后点保存`,"ok")}catch(ae){_("导入失败："+ae.message,"err")}}'
+)
+NEW_L = (
+    # ce()：保留原「导出」入口；已保存场景走后端脱敏导出，拿到包后仍用原下载函数 Vr 与同款文件名
+    'function ce(){if(!n.steps.length){_("当前场景没有步骤","err");return}'
+    'const L=()=>{const t={kind:"utweb-scenario",version:1,name:n.name||"未命名场景",'
+    'description:n.description||"",steps:n.steps};Vr(t,`${r_(n.name,"scenario")}.json`),'
+    '_(`已导出 ${n.steps.length} 个步骤`,"ok")};'
+    'if(!n.id){L();return}'
+    'fetch("/api/scenario/"+encodeURIComponent(n.id)+"/export").then(async t=>{'
+    'const e=await t.json().catch(()=>({}));if(!t.ok)throw new Error(e.error||("HTTP "+t.status));return e})'
+    '.then(t=>{const e={kind:"utweb-scenario",version:1,schema:t.schema||"utw.scenario/1",'
+    'name:t.name||n.name||"未命名场景",description:t.description||"",steps:t.steps||[],'
+    'dataset:t.dataset||[],secrets_removed:!!t.secrets_removed};'
+    'Vr(e,`${r_(n.name||t.name,"scenario")}.json`),'
+    '_(`已导出 ${e.steps.length} 个步骤（敏感信息已脱敏，导出的是已保存版本）`,"ok")})'
+    '.catch(t=>{L(),_(`后端脱敏导出不可用，已回退本地导出（不含脱敏）：${t.message}`,"err")})}'
+    # q()：文件 → 后端导入（默认 rename 冲突策略、非法步骤计数）→ 刷新列表并载入首个导入结果
+    'async function q(L){var H;const O=(H=L.target.files)==null?void 0:H[0];if(L.target.value="",!!O)try{'
+    'const ae=JSON.parse(await O.text());'
+    'if(!ae||typeof ae!="object"){_("不是有效的场景文件（需用本工具导出的 JSON）","err");return}'
+    'const R=await fetch("/api/scenario/import",{method:"POST",headers:{"Content-Type":"application/json"},'
+    'body:JSON.stringify({data:ae,policy:"rename"})}),V=await R.json().catch(()=>({}));'
+    'if(!R.ok)throw new Error(V.error||("HTTP "+R.status));'
+    'if(!V.created&&!V.updated){const F=(V.items||[])[0]||{};throw new Error(F.error||"没有可导入的场景")}'
+    'await D();'
+    'const ge=(V.items||[]).find(item=>item.action==="created"||item.action==="updated");'
+    'if(ge&&ge.id){g.value=ge.id;await M()}'
+    '_(`已导入场景库：新增 ${V.created||0} 个${V.updated?`、覆盖 ${V.updated} 个`:""}'
+    '${V.invalid_steps?`，忽略 ${V.invalid_steps} 个无效步骤`:""}${V.failed?`，${V.failed} 个失败`:""}`,"ok")'
+    '}catch(ae){_("导入失败："+ae.message,"err")}}'
+)
 
 # ---------- G. toast 停留时间 ----------
 MARK_G = "M.value.filter(X=>X.id!==ne)},3200)"
@@ -193,7 +251,7 @@ def apply_js(s: str) -> tuple[str, list[str]]:
         msgs.append("H 版本号字面量: 已是补丁版本，跳过")
     elif s.count(OLD_H1) == 1 and s.count(OLD_H2) == 1:
         s = s.replace(OLD_H1, NEW_H1).replace(OLD_H2, NEW_H2)
-        msgs.append("H 版本号字面量: 1.1.19 → 1.1.20（侧栏页脚 + 设置页默认 local_version）")
+        msgs.append("H 版本号字面量: 1.1.20 → 1.1.21（侧栏页脚 + 设置页默认 local_version）")
     else:
         raise SystemExit(
             f"[H] 未找到唯一的补丁锚点（local_version={s.count(OLD_H1)} footer={s.count(OLD_H2)}），前端产物版本不符"
@@ -237,6 +295,15 @@ def apply_js(s: str) -> tuple[str, list[str]]:
         msgs.append("I2 SFTP 下载状态条: 下载后不再显示常驻「已交给浏览器下载」提示条")
     else:
         raise SystemExit(f"[I2] 未找到唯一的补丁锚点（count={s.count(OLD_I4)}），前端产物版本不符")
+
+    # L
+    if MARK_L in s:
+        msgs.append("L 场景导出/导入接后端: 已是补丁版本，跳过")
+    elif s.count(OLD_L) == 1:
+        s = s.replace(OLD_L, NEW_L)
+        msgs.append("L 场景导出/导入接后端: 导出走脱敏接口、导入走后端入库（兼容旧版客户端文件）")
+    else:
+        raise SystemExit(f"[L] 未找到唯一的补丁锚点（count={s.count(OLD_L)}），前端产物版本不符")
 
     return s, msgs
 

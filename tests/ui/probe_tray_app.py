@@ -86,7 +86,7 @@ def main():
             if wins and base:
                 hwnd = wins[0][0]
                 break
-        check("便携版 v1.1.20 启动并出现主窗口", bool(hwnd and base), f"hwnd={hwnd} base={base}")
+        check("便携版 v1.1.21 启动并出现主窗口", bool(hwnd and base), f"hwnd={hwnd} base={base}")
 
         def api(path, body=None):
             data = None if body is None else json.dumps(body).encode()
@@ -96,7 +96,7 @@ def main():
             with urllib.request.urlopen(req, timeout=8) as r:
                 return json.loads(r.read().decode())
 
-        check("健康检查版本 1.1.20", api("api/health").get("version") == "1.1.20", api("api/health"))
+        check("健康检查版本 1.1.21", api("api/health").get("version") == "1.1.21", api("api/health"))
         api("api/settings", {"closeAction": "最小化到托盘"})
         time.sleep(0.5)
         check("设置 closeAction=最小化到托盘 已保存", api("api/settings").get("closeAction") == "最小化到托盘")

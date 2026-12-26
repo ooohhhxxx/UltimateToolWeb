@@ -126,6 +126,78 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     await histModal.locator('button', { hasText: /关闭|取消/ }).first().click().catch(() => {});
     await page.waitForTimeout(300);
 
+    // 9.5 批量 / 循环运行面板（v1.1.21，DOM 注入）
+    const batchBtn = pg().locator('#utw-sc-batch-btn');
+    c.check('场景页注入「批量 / 循环」按钮', await batchBtn.isVisible().catch(() => false), '');
+    await batchBtn.click();
+    await page.waitForTimeout(500);
+    const scPanel = pg().locator('#utw-sc-panel');
+    c.check('批量/循环面板展开', await scPanel.isVisible().catch(() => false), '');
+    const panelText = async (needle, timeout = 15000) => {
+      const t0 = Date.now();
+      let s = '';
+      while (Date.now() - t0 < timeout) {
+        s = await pg().locator('#utw-sc-status').innerText().catch(() => '');
+        if (s.includes(needle)) return s;
+        await page.waitForTimeout(200);
+      }
+      return s;
+    };
+    // 非法变量集
+    await pg().locator('#utw-sc-dataset').fill('badline');
+    await pg().locator('#utw-sc-run').click();
+    await page.waitForTimeout(500);
+    let scStat = await pg().locator('#utw-sc-status').innerText();
+    c.check('变量集格式错误给出提示', scStat.includes('变量集有误') && scStat.includes('第 1 行'), scStat);
+    // 批量 2 组 × 循环 2 轮 = 4 次执行
+    await pg().locator('#utw-sc-mode-batch').check();
+    await pg().locator('#utw-sc-dataset').fill('ms=10\nms=20');
+    await pg().locator('#utw-sc-times').fill('2');
+    await pg().locator('#utw-sc-interval').fill('0');
+    await pg().locator('#utw-sc-stoponfail').check();
+    await clearToasts(page);
+    await pg().locator('#utw-sc-run').click();
+    scStat = await panelText('已结束', 20000);
+    const scRows = await pg().locator('#utw-sc-results tbody tr').count().catch(() => 0);
+    const scResTxt = (await pg().locator('#utw-sc-results').innerText().catch(() => '')).replace(/\n/g, ' ');
+    c.check('批量×循环：2 组 × 2 轮共 4 次且全部通过', scStat.includes('通过') && scStat.includes('执行 4 次') && scStat.includes('失败 0') && scRows === 4, `stat=${scStat} rows=${scRows}`);
+    c.check('执行汇总表含轮次/数据组列', scResTxt.includes('数据组') && scResTxt.includes('通过') && /1\s+1\s+1/.test(scResTxt) && /2\s+2/.test(scResTxt.replace(/\s+/g, ' ')), scResTxt.slice(0, 160));
+    // 保存变量集到场景
+    await pg().locator('#utw-sc-savedataset').click();
+    scStat = await panelText('变量集已保存');
+    const curId = await pg().locator('.sc-bar-bd select').first().inputValue();
+    const apiOne = await page.evaluate((id) => fetch('/api/scenario/' + id).then((r) => r.json()), curId);
+    const dsList = apiOne.dataset || [];
+    c.check('保存变量集到场景（dataset 落库）', dsList.length === 2 && dsList[0].ms === '10' && dsList[1].ms === '20' && scStat.includes('2 组'), `dataset=${JSON.stringify(dsList)} stat=${scStat}`);
+    // 切换场景后自动回填数据集
+    await pg().locator('.sc-bar-bd select').first().selectOption('');
+    await page.waitForTimeout(500);
+    await pg().locator('.sc-bar-bd select').first().selectOption(curId);
+    await page.waitForTimeout(1000);
+    const dsVal = (await pg().locator('#utw-sc-dataset').inputValue()).replace(/\r/g, '');
+    c.check('切换场景自动回填已存变量集', dsVal === 'ms=10\nms=20', JSON.stringify(dsVal));
+    // 持续运行（0 轮 = 一直跑）并点面板「停止」
+    await pg().locator('#utw-sc-mode-single').check();
+    await pg().locator('#utw-sc-times').fill('0');
+    await pg().locator('#utw-sc-interval').fill('100');
+    await pg().locator('#utw-sc-run').click();
+    const runTxt = await panelText('运行中');
+    c.check('持续循环运行中显示轮次状态', runTxt.includes('运行中：第') && runTxt.includes('∞'), runTxt);
+    await page.waitForTimeout(400);
+    const tStop0 = Date.now();
+    await pg().locator('#utw-sc-stop').click();
+    const stopTxt = await panelText('已停止', 6000);
+    c.check('面板停止按钮可停止持续循环', stopTxt.includes('已结束：已停止') && Date.now() - tStop0 < 4000, stopTxt);
+    // 恢复面板默认状态便于后续步骤
+    await pg().locator('#utw-sc-mode-single').check();
+    await pg().locator('#utw-sc-times').fill('1');
+    await pg().locator('#utw-sc-interval').fill('0');
+    await shot(page, 'sc-t05-panel');
+    // 切场景回填变量集时原页面的运行结果被重置（c.value=null），这里用原「运行」重新产出结果供导出报告使用
+    await pg().locator('button', { hasText: /^运行$/ }).click();
+    const reRunOk = await waitText('通过 2', 12000);
+    c.check('面板运行后原页面「运行」仍正常', reRunOk, (await pg().innerText()).slice(0, 80).replace(/\n/g, ' '));
+
     // 10. 导出报告 Markdown / 导出场景 JSON
     const menuBtn = pg().locator('button', { hasText: '···' }).first();
     await menuBtn.click();
@@ -154,33 +226,58 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     }
     await menuBtn.click();
     await page.waitForTimeout(400);
+    const expRespP = page.waitForResponse((r) => /\/api\/scenario\/[^/]+\/export$/.test(r.url()) && r.request().method() === 'GET', { timeout: 6000 }).catch(() => null);
     dlP = page.waitForEvent('download', { timeout: 6000 }).catch(() => null);
     await page.locator('.more-menu:visible button.more-item').filter({ hasText: '导出场景' }).click();
+    const expResp = await expRespP;
+    const expToasts = (await toasts(page)).join(' | ');
     dl = await dlP;
     let exportedPath = '';
+    c.check('导出场景走后端脱敏接口', !!expResp && expResp.status() === 200, expResp ? 'HTTP ' + expResp.status() : '未捕获导出请求');
     c.check('导出场景 JSON', !!dl && /\.json$/i.test(dl.suggestedFilename()), dl ? dl.suggestedFilename() : '无下载事件');
     if (dl) {
       exportedPath = path.join(__dirname, 'shots', 'scenario-export.json');
       await safeSave(dl, exportedPath);
-      const sc = JSON.parse(fs.readFileSync(exportedPath, 'utf8'));
+      let rawExp = fs.readFileSync(exportedPath, 'utf8');
+      // WebView2 真实窗口：下载落到系统「下载」目录，从那里按文件名取最新一份
+      if (!rawExp.includes('utweb-scenario') && process.env.UTW_CDP) {
+        try {
+          const dlDir = path.join(process.env.USERPROFILE || '', 'Downloads');
+          const cands = fs.readdirSync(dlDir).filter((f) => /\.json$/i.test(f) && /scenario|自检/i.test(f))
+            .map((f) => path.join(dlDir, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+          for (const f of cands.slice(0, 5)) {
+            const c2 = fs.readFileSync(f, 'utf8');
+            if (c2.includes('utweb-scenario')) { rawExp = c2; fs.writeFileSync(exportedPath, c2); break; }
+          }
+        } catch (e) {}
+      }
+      const sc = JSON.parse(rawExp);
       c.check('导出场景内容为 utweb-scenario 且步骤完整', sc.kind === 'utweb-scenario' && Array.isArray(sc.steps) && sc.steps.length === 2, `kind=${sc.kind} steps=${sc.steps && sc.steps.length}`);
+      c.check('导出包带后端 schema/secrets_removed 标记', sc.schema === 'utw.scenario/1' && sc.secrets_removed === false, `schema=${sc.schema} secrets_removed=${sc.secrets_removed}`);
+      c.check('导出 toast 标注已脱敏', /已导出/.test(expToasts) && /脱敏/.test(expToasts), expToasts);
     }
 
     // 11. 导入场景（选填）
     if (exportedPath) {
       await menuBtn.click();
       await page.waitForTimeout(400);
+      await clearToasts(page);
+      const impRespP = page.waitForResponse((r) => /\/api\/scenario\/import$/.test(r.url()) && r.request().method() === 'POST', { timeout: 6000 }).catch(() => null);
       const fcP = page.waitForEvent('filechooser', { timeout: 5000 }).catch(() => null);
       await page.locator('.more-menu:visible button.more-item').filter({ hasText: '导入场景' }).click();
       const fc = await fcP;
       if (fc) {
         await fc.setFiles(exportedPath);
-        await page.waitForTimeout(1200);
+        const impResp = await impRespP;
+        await page.waitForTimeout(1500);
+        const impJson = impResp ? await impResp.json().catch(() => ({})) : {};
         const importToast = (await toasts(page)).join(' | ');
         const nm = await pg().locator('input[placeholder="例如 网关健康检查"]').inputValue();
-        c.check('导入场景 JSON 成功', nm.includes(NAME) || /导入/.test(importToast), `name=${nm} toasts=${importToast}`);
+        const optsNow = await pg().locator('.sc-bar-bd select').first().locator('option').allInnerTexts();
+        c.check('导入场景走后端入库接口（同名自动改名）', !!impResp && impResp.status() === 200 && impJson.created === 1 && (impJson.items || [])[0] && String((impJson.items || [])[0].name).includes(NAME + '（导入）'), `status=${impResp && impResp.status()} body=${JSON.stringify(impJson).slice(0, 140)}`);
+        c.check('导入后刷新列表并载入编辑器', nm.includes(NAME + '（导入）') && optsNow.some((x) => x.includes(NAME + '（导入）')) && /已导入场景库/.test(importToast), `name=${nm} opts=${JSON.stringify(optsNow)} toasts=${importToast}`);
       } else {
-        c.check('导入场景 JSON 成功', false, '未触发文件选择器');
+        c.check('导入场景走后端入库接口（同名自动改名）', false, '未触发文件选择器');
       }
     }
 
@@ -191,7 +288,8 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     await page.locator('.more-menu:visible button.more-item').filter({ hasText: '删除这条场景' }).click();
     await page.waitForTimeout(1200);
     const savedOpts2 = await pg().locator('select').first().locator('option').allInnerTexts();
-    c.check('删除场景并给出提示', !savedOpts2.some((x) => x.includes(NAME)), `opts=${JSON.stringify(savedOpts2)} dialogs=${JSON.stringify(dialogs.slice(-1))} toasts=${JSON.stringify(await toasts(page))}`);
+    // v1.1.21 起导入走后端入库（同名自动改名为「（导入）」）：这里删除的是导入副本，原场景应保留
+    c.check('删除场景并给出提示', !savedOpts2.some((x) => x.includes(NAME + '（导入）')) && savedOpts2.some((x) => x.includes(NAME)), `opts=${JSON.stringify(savedOpts2)} dialogs=${JSON.stringify(dialogs.slice(-1))} toasts=${JSON.stringify(await toasts(page))}`);
   } catch (e) {
     c.check('测试脚本异常', false, e.message);
     await shot(page, 'sc-error').catch(() => {});
