@@ -4,9 +4,10 @@
  * 3) 场景编排页注入「批量 / 循环」运行面板：变量集 dataset 批量运行、循环轮次/间隔/失败即停、
  *    停止、保存变量集到场景，并自绘运行状态与每次执行汇总（v1.1.21）；未保存提示/「保存并运行」/
  *    运行期禁用原运行按钮（v1.1.22）
- * 4) SSH 终端接管 ZMODEM `sz <文件>`：不依赖 SFTP / ZMODEM，改走 POST /api/ssh/exec-download
- *    （SSH 命令通道 wc + base64）直接下载到本机；相对路径按终端提示符里的当前目录解析；
- *    SFTP 不可用（设备无 sftp-server）时在远程文件面板给出提示（v1.1.23）
+ * 4) SSH 终端接管 ZMODEM `sz <文件>`：不依赖 SFTP / ZMODEM，改走 SSH 命令通道（wc + base64）
+ *    取回文件并按下载保存位置落盘；相对路径按终端提示符里的当前目录解析（v1.1.23；v1.1.24 接入保存位置）
+ * 5) 下载保存位置（v1.1.24）：移除 SFTP 不可用提示条；设置页注入「下载路径」行（留空 = 每次弹「另存为」，
+ *    填目录 = 直接保存且同名自动改名）；SFTP 单文件/打包与终端 sz 下载统一按此规则保存
  */
 (function () {
   function fixRows() {
@@ -565,6 +566,27 @@
     }, 2000);
   }
 
+  function utwSzFallback(abs, sid) {
+    // 无系统对话框环境（非 Windows 等）：回退到原来的浏览器 blob 下载
+    fetch("/api/ssh/exec-download", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sid, path: abs })
+    }).then(function (r) {
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          throw new Error(j.error || ("HTTP " + r.status));
+        });
+      }
+      var fn = r.headers.get("X-Filename") || "";
+      try { fn = decodeURIComponent(fn); } catch (e) {}
+      return r.blob().then(function (b) {
+        var nm = fn || abs.split("/").pop() || "download.bin";
+        utwSaveBlob(b, nm);
+        utwToast("已交给浏览器下载 " + nm, "ok");
+      });
+    }).catch(function (e) { utwToast("sz 下载失败：" + (e && e.message || e), "err"); });
+  }
+
   function utwHandleSz(ws, files) {
     var st = (ws && ws.__utwTerm) || {};
     var cwd = utwCwdFromText(st.tail || "");
@@ -588,24 +610,27 @@
         abs = utwNormalizePath(cwd.replace(/\/+$/, "") + "/" + p);
       }
       utwToast("已接管 sz → 命令通道下载：" + abs, "ok");
-      fetch("/api/ssh/exec-download", {
+      fetch("/api/ssh/download", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: sid, path: abs })
       }).then(function (r) {
-        if (!r.ok) {
-          return r.json().catch(function () { return {}; }).then(function (j) {
-            throw new Error(j.error || ("HTTP " + r.status));
-          });
-        }
-        var fn = r.headers.get("X-Filename") || "";
-        try { fn = decodeURIComponent(fn); } catch (e) {}
-        return r.blob().then(function (b) {
-          utwSaveBlob(b, fn || abs.split("/").pop() || "download.bin");
-          utwToast("已下载 " + (fn || "文件") + "（" + b.size + " 字节，命令通道）", "ok");
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+          return j;
         });
+      }).then(function (j) {
+        if (j.fallback) { utwSzFallback(abs, sid); setTimeout(next, 400); return; }
+        if (j.canceled) {
+          // 用户在「另存为」对话框点了取消：停止本次 sz 的后续文件
+          utwToast("已取消下载 " + (j.name || abs.split("/").pop() || ""), "info");
+          return;
+        }
+        utwToast("已保存 " + (j.name || "文件") + "（" + (j.size || 0) + " 字节）→ " + j.path, "ok");
+        setTimeout(next, 300);
       }).catch(function (e) {
-        utwToast("sz 下载失败：" + e.message, "err");
-      }).then(function () { setTimeout(next, 300); });
+        utwToast("sz 下载失败：" + (e && e.message || e), "err");
+        setTimeout(next, 300);
+      });
     }
     next();
   }
@@ -686,27 +711,133 @@
     if (typeof scToast === "function") scToast(msg, kind);
   }
 
-  // SFTP 不可用时在远程文件面板给出 sz 兜底下载提示（v1.1.23）
-  function injectSshSzHint() {
-    var page = document.getElementById("page-ssh");
-    if (!page) return;
-    var files = page.querySelector(".card.files");
-    if (!files) return;
-    var existing = files.querySelector("#utw-sz-hint");
-    var txt = files.textContent || "";
-    if (existing) txt = txt.replace(existing.textContent || "", ""); // 排除提示自身文案，避免自匹配永不消失
-    if (txt.indexOf("SFTP 不可用") < 0 && txt.indexOf("当前会话未启用 SFTP") < 0) {
-      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-      return;
-    }
-    if (existing) return;
-    var d = document.createElement("div");
-    d.id = "utw-sz-hint";
-    d.style.cssText = "margin:8px 0;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);font-size:12px;line-height:1.6";
-    d.textContent = "SFTP 不可用也能下载：直接在终端输入 sz <文件>（如 sz /devinfo/xxx.json），工具会接管并经 SSH 命令通道取回文件（不依赖 SFTP / ZMODEM，上限 16MB）。";
-    var ref = files.children.length > 1 ? files.children[1] : null;
-    files.insertBefore(d, ref);
+  /* ---------------------------------------------------------------------------
+   * 5) 下载保存位置（v1.1.24）：设置页「日志与数据」卡片注入「下载路径」行；
+   *    __utwSaveBlob 供打包下载等 Blob 走 /api/download/save（按 downloadDir / 另存为对话框保存）
+   * ------------------------------------------------------------------------- */
+  window.__utwSaveBlob = function (blob, name) {
+    var fname = name || "download.bin";
+    return fetch("/api/download/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(fname) },
+      body: blob
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+        return j;
+      });
+    }).then(function (j) {
+      if (j.fallback) {
+        utwSaveBlob(blob, j.name || fname);
+        utwToast("已交给浏览器下载 " + (j.name || fname), "ok");
+        return true;
+      }
+      if (j.canceled) {
+        utwToast("已取消下载 " + (j.name || fname), "info");
+        return false;
+      }
+      utwToast("已保存 " + (j.name || fname) + "（" + (j.size || 0) + " 字节）→ " + j.path, "ok");
+      return true;
+    }).catch(function (e) {
+      utwToast("下载保存失败：" + (e && e.message || e), "err");
+      return false;
+    });
+  };
+
+  var DL = { loaded: false, loading: false, value: "" };
+
+  function dlApply() {
+    var el = document.getElementById("utw-dl-dir");
+    if (el && document.activeElement !== el) el.value = DL.value;
   }
+
+  function dlLoad(force) {
+    if (!force && DL.loaded) { dlApply(); return; }
+    if (DL.loading) return;
+    DL.loading = true;
+    fetch("/api/settings").then(function (r) { return r.json(); }).then(function (s) {
+      DL.value = (s && typeof s.downloadDir === "string") ? s.downloadDir : "";
+      DL.loaded = true;
+      dlApply();
+    }).catch(function () {}).then(function () { DL.loading = false; });
+  }
+
+  function dlSave(value) {
+    return fetch("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ downloadDir: String(value == null ? "" : value) })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+        return j;
+      });
+    }).then(function () {
+      return fetch("/api/settings").then(function (r) { return r.json(); });
+    }).then(function (s) {
+      DL.value = (s && typeof s.downloadDir === "string") ? s.downloadDir : "";
+      DL.loaded = true;
+      dlApply();
+      utwToast(DL.value ? ("下载路径已保存：" + DL.value) : "已切换为每次下载弹出保存对话框", "ok");
+    }).catch(function (e) {
+      utwToast("保存下载路径失败：" + (e && e.message || e), "err");
+    });
+  }
+
+  function injectDownloadSettings() {
+    var page = document.getElementById("page-settings");
+    if (!page || page.querySelector("#utw-dl-row")) return;
+    var cards = page.querySelectorAll(".card");
+    var card = null;
+    for (var i = 0; i < cards.length; i++) {
+      var hd = cards[i].querySelector(".card-hd");
+      if (hd && hd.textContent.trim() === "日志与数据") { card = cards[i]; break; }
+    }
+    if (!card) return;
+    var firstRow = card.querySelector(".set-row");
+    var bd = (firstRow && firstRow.parentNode) ? firstRow.parentNode : card;
+    var row = document.createElement("div");
+    row.className = "set-row";
+    row.id = "utw-dl-row";
+    row.style.alignItems = "flex-start";
+    row.innerHTML =
+      '<div class="k"><b>下载路径</b><span>终端 sz 与 SFTP 文件下载的保存位置；留空 = 每次下载弹出「另存为」自选位置，填写目录 = 直接保存到该目录（同名自动改名）</span></div>' +
+      '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;max-width:58%">' +
+      '<input id="utw-dl-dir" class="inp" style="width:220px" placeholder="留空：每次询问保存位置" autocomplete="off">' +
+      '<button type="button" id="utw-dl-pick" class="btn sm">选择…</button>' +
+      '<button type="button" id="utw-dl-save" class="btn sm">保存</button>' +
+      '<button type="button" id="utw-dl-clear" class="btn sm">每次询问</button>' +
+      '</div>';
+    bd.appendChild(row);
+    var input = row.querySelector("#utw-dl-dir");
+    input.value = DL.value;
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); dlSave(input.value); }
+    });
+    row.querySelector("#utw-dl-save").addEventListener("click", function () { dlSave(input.value); });
+    row.querySelector("#utw-dl-clear").addEventListener("click", function () { input.value = ""; dlSave(""); });
+    row.querySelector("#utw-dl-pick").addEventListener("click", function () {
+      var btn = this;
+      btn.disabled = true;
+      fetch("/api/dialog/pick-folder", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current: input.value || "" })
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+          return j;
+        });
+      }).then(function (j) {
+        if (j && j.path) { input.value = j.path; return dlSave(j.path); }
+      }).catch(function (e) {
+        utwToast("选择下载目录失败：" + (e && e.message || e), "err");
+      }).then(function () { btn.disabled = false; });
+    });
+    dlLoad(true);
+  }
+
+  window.addEventListener("utweb:config-imported", function () {
+    DL.loaded = false; DL.loading = false; dlLoad(true);
+  });
 
   utwInstallSz();
 
@@ -718,7 +849,7 @@
       pending = false;
       fixRows();
       injectScenarioPanel();
-      injectSshSzHint();
+      injectDownloadSettings();
     }, 0);
   }
 

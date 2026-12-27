@@ -77,6 +77,16 @@ def sftp_download(session_id: str = "", path: str = ""):
     return StreamingResponse(iterate_in_threadpool(gen), media_type="application/octet-stream", headers=headers)
 
 
+@router.post("/api/sftp/download-save")
+async def sftp_download_save(request: Request):
+    """SFTP 单文件下载并保存到本机（v1.1.24）：按 downloadDir / 系统另存为对话框决定位置，服务端流式落盘。"""
+    b = await read_body(request)
+    from app.services import downloads
+    return await asyncio.to_thread(
+        downloads.save_sftp_download, ssh, str(b.get("session_id") or ""), str(b.get("path") or "")
+    )
+
+
 @router.post("/api/sftp/upload")
 async def sftp_upload(session_id: str = Form(""), remote: str = Form("."),
                       upload_id: str | None = Form(None), files: list[UploadFile] = File(default=[])):

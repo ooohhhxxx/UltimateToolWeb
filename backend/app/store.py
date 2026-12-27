@@ -61,7 +61,23 @@ DEFAULT_SETTINGS: dict = {
     "rememberWindow": True,
     "alwaysOnTop": False,
     "darkTheme": False,
+    # 下载保存位置（v1.1.24）：空 = 每次下载弹出系统「另存为」自选位置；非空 = 直接保存到该目录
+    "downloadDir": "",
 }
+
+
+def normalize_download_dir(value) -> str:
+    """规范化下载路径设置：去空白、展开环境变量/用户目录、去掉多余结尾分隔符（保留盘符根 C:\\）。"""
+    s = str(value or "").strip()
+    if not s or "\x00" in s:
+        return ""
+    try:
+        s = os.path.expandvars(os.path.expanduser(s))
+    except Exception:
+        pass
+    while len(s) > 1 and s[-1] in ("\\", "/") and not (len(s) == 3 and s[1] == ":"):
+        s = s[:-1]
+    return s[:500]
 
 _KV_LOCK = threading.RLock()
 
@@ -286,6 +302,8 @@ def save_settings(patch: dict) -> dict:
             cur = {}
         for k, v in (patch or {}).items():
             if isinstance(k, str) and k not in ("ok", "error"):
+                if k == "downloadDir":
+                    v = normalize_download_dir(v)
                 cur[k] = v
         _kv_set("settings", cur)
     return settings()

@@ -60,7 +60,7 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     const main0 = await page.locator('.main').innerText();
 
     // 1. 版本与后端状态
-    c.check('关于卡片显示版本 v1.1.23', main0.includes('调试工具 v1.1.23 · 桌面版') && main0.includes('正常 · v1.1.23'), (main0.match(/当前版本[\s\S]{0,80}/) || [''])[0].replace(/\n+/g, ' | '));
+    c.check('关于卡片显示版本 v1.1.24', main0.includes('调试工具 v1.1.24 · 桌面版') && main0.includes('正常 · v1.1.24'), (main0.match(/当前版本[\s\S]{0,80}/) || [''])[0].replace(/\n+/g, ' | '));
 
     // 2. 检查服务
     await clearToasts(page);
@@ -213,9 +213,9 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     let exported = null;
     if (dl) { await safeSave(dl, exportPath); exported = JSON.parse(fs.readFileSync(exportPath, 'utf8')); }
     c.check('导出配置触发下载并提示“配置已导出”', !!dl && /^debug-tool-backup-.*\.json$/.test(dl.suggestedFilename()) && !!exportToast, dl ? dl.suggestedFilename() : '无下载');
-    c.check('导出内容完整（知识库/场景/历史/运行记录/审计）且不含明文密码', !!exported && exported.app === '调试工具' && exported.version === '1.1.23' && !!exported.settings && ['records','http_form','kb_custom','scenarios','http_history','scenario_runs','audit_logs'].every((k) => k in exported) && !JSON.stringify(exported).includes('"password"'), exported ? 'keys=' + Object.keys(exported).join(',') + ' records=' + exported.records.length : '无');
+    c.check('导出内容完整（知识库/场景/历史/运行记录/审计）且不含明文密码', !!exported && exported.app === '调试工具' && exported.version === '1.1.24' && !!exported.settings && ['records','http_form','kb_custom','scenarios','http_history','scenario_runs','audit_logs'].every((k) => k in exported) && !JSON.stringify(exported).includes('"password"'), exported ? 'keys=' + Object.keys(exported).join(',') + ' records=' + exported.records.length : '无');
 
-    // 12b. 备份数据库（v1.1.23）
+    // 12b. 备份数据库（v1.1.24）
     const dbBtn = card('日志与数据').locator('button', { hasText: '备份数据库' });
     const dbBtnCount = await dbBtn.count();
     const dbDlP = page.waitForEvent('download', { timeout: 8000 }).catch(() => null);
@@ -235,6 +235,39 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
       }
     }
     c.check('设置页有“备份数据库”按钮并下载有效 SQLite 快照', dbBtnCount === 1 && !!dbDl && /^UltimateToolWeb-backup-.*\.sqlite3$/.test(dbDl ? dbDl.suggestedFilename() : '') && dbOk && !!dbToast, `btn=${dbBtnCount} file=${dbDl ? dbDl.suggestedFilename() : '无'} size=${dbSize} toast=${dbToast || ''}`);
+
+    // 12c. 下载路径设置（v1.1.24：注入到「日志与数据」卡片）
+    {
+      const rowDl = row('日志与数据', '下载路径');
+      const rowCount = await rowDl.count();
+      const inputDl = pg().locator('#utw-dl-dir');
+      const btnPick = pg().locator('#utw-dl-pick');
+      const btnSave = pg().locator('#utw-dl-save');
+      const btnClear = pg().locator('#utw-dl-clear');
+      const sDl0 = await getSettings();
+      c.check('设置页注入「下载路径」行（输入框 + 选择…/保存/每次询问）', rowCount === 1 && (await inputDl.count()) === 1 && (await btnPick.count()) === 1 && (await btnSave.count()) === 1 && (await btnClear.count()) === 1 && (await inputDl.inputValue()) === (sDl0.downloadDir || ''), `row=${rowCount} input=${await inputDl.count()} pick=${await btnPick.count()} value=${await inputDl.inputValue()}`);
+      const dlDir = path.join(__dirname, 'shots', 'downloads-v124-settings');
+      await clearToasts(page);
+      await inputDl.fill(dlDir);
+      await btnSave.click();
+      const tDl = await waitToast('下载路径已保存', 4000);
+      const sDl1 = await getSettings();
+      c.check('填写下载路径并保存到后端', !!tDl && sDl1.downloadDir === dlDir && (await inputDl.inputValue()) === dlDir, `toast=${tDl || ''} api=${sDl1.downloadDir}`);
+      const pickedDir = path.join(__dirname, 'shots', 'downloads-v124-picked');
+      await page.route('**/api/dialog/pick-folder', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, path: pickedDir }) }));
+      await clearToasts(page);
+      await btnPick.click();
+      const tPick = await waitToast('下载路径已保存', 4000);
+      const sDl3 = await getSettings();
+      c.check('“选择…”调用文件夹对话框并保存所选目录', !!tPick && sDl3.downloadDir === pickedDir && (await inputDl.inputValue()) === pickedDir, `toast=${tPick || ''} api=${sDl3.downloadDir}`);
+      await page.unroute('**/api/dialog/pick-folder');
+      await clearToasts(page);
+      await btnClear.click();
+      const tDl2 = await waitToast('每次下载弹出保存对话框', 4000);
+      const sDl2 = await getSettings();
+      c.check('“每次询问”清空下载路径并保存', !!tDl2 && sDl2.downloadDir === '' && (await inputDl.inputValue()) === '', `toast=${tDl2 || ''} api=${JSON.stringify(sDl2.downloadDir)}`);
+      await shot(page, 'st-t08-download-dir');
+    }
 
     // 13. 导入配置（改编码 GBK + 关闭自动 SFTP + 新增一条记录）
     const modified = JSON.parse(JSON.stringify(exported));

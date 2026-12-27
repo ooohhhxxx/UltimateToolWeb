@@ -128,7 +128,7 @@ def fake_session(client):
 
 def test_health_and_settings_contract(client):
     r = client.get("/api/health").json()
-    assert r["ok"] is True and r["version"] == "1.1.23"
+    assert r["ok"] is True and r["version"] == "1.1.24"
     assert set(r) == {"ok", "version", "ssh_sessions", "modbus", "s7", "serial", "ws_dropped"}
 
     s = client.get("/api/settings").json()
@@ -142,7 +142,8 @@ def test_health_and_settings_contract(client):
     assert set(s) == {"encoding", "autoSftp", "reconnect", "logKeep", "scale", "closeAction",
                       "checkUpdate", "modbusForm", "modbusPoints", "modbusDisplay", "s7Points",
                       "s7Form", "s7Display", "s7Interval", "readonly", "rememberWindow",
-                      "alwaysOnTop", "darkTheme"}
+                      "alwaysOnTop", "darkTheme", "downloadDir"}
+    assert s["downloadDir"] == ""
 
     # 局部更新 + 允许前端自定义键（serialHistory / sshSnippets / navMini 等）
     assert client.post("/api/settings", json={"autoSftp": False, "serialHistory": ["AT"]}).json() == {"ok": True}
@@ -166,7 +167,7 @@ def test_records_crud_redaction_and_import(client):
     assert len(listed) == 1 and "password" not in listed[0]
 
     exported = client.get("/api/records/export").json()
-    assert exported["app"] == "调试工具" and exported["version"] == "1.1.23"
+    assert exported["app"] == "调试工具" and exported["version"] == "1.1.24"
     assert "exported_at" in exported and "password" not in exported["records"][0]
 
     imp = client.post("/api/records/import", json={"records": [
@@ -330,7 +331,7 @@ def test_backup_export_import(client):
     store.set_http_form({"url": "http://example/api", "method": "POST"})
 
     b = client.get("/api/backup/export").json()
-    assert b["app"] == "调试工具" and b["version"] == "1.1.23" and "exported_at" in b
+    assert b["app"] == "调试工具" and b["version"] == "1.1.24" and "exported_at" in b
     assert set(b) == {"app", "version", "exported_at", "settings", "records", "http_form", "kb_custom",
                       "scenarios", "http_history", "scenario_runs", "audit_logs"}
     assert b["settings"]["autoSftp"] is False and "password" not in b["records"][0]

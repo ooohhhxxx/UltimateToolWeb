@@ -32,13 +32,13 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.23/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.24/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.23：终端 sz 接管下载——在 SSH 终端输入 sz <文件> 直接下载到本机（经 SSH 命令通道 wc + base64，不依赖 SFTP / ZMODEM；"
-    "相对路径按提示符当前目录解析）；SFTP 不可用（设备无 sftp-server）时在远程文件面板给出说明与用法；"
-    "新增 POST /api/ssh/exec-download（16MB 上限、字节数校验、只读模式放行并记审计）。"
+    "v1.1.24：下载保存位置——移除远程文件面板的「SFTP 不可用」提示条；设置新增「下载路径」（留空 = 每次下载弹出系统「另存为」自选位置，"
+    "填目录 = 直接保存到该目录且同名自动改名）；终端 sz、SFTP 单文件与打包下载统一按此规则保存，"
+    "无对话框环境自动回退浏览器下载；新增 /api/ssh/download、/api/sftp/download-save、/api/download/save、/api/dialog/pick-folder。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。

@@ -80,6 +80,25 @@ async def ssh_exec_download(request: Request):
     return Response(content=data, media_type="application/octet-stream", headers=headers)
 
 
+@router.post("/api/ssh/download")
+async def ssh_download(request: Request):
+    """命令通道下载并保存到本机（v1.1.24，终端 `sz` 使用）。
+
+    保存位置：设置 downloadDir 非空 → 写入该目录（同名自动改名）；为空 → 弹出系统另存为对话框自选；
+    无对话框环境返回 fallback 由前端回退浏览器下载。返回 JSON（含保存路径 / 取消 / 回退标记）。
+    """
+    b = await read_body(request)
+    timeout = b.get("timeout", 60)
+    try:
+        timeout = float(timeout or 60)
+    except (TypeError, ValueError):
+        timeout = 60.0
+    from app.services import downloads
+    return await asyncio.to_thread(
+        downloads.save_ssh_download, ssh, str(b.get("session_id") or ""), str(b.get("path") or ""), timeout
+    )
+
+
 @router.post("/api/ssh/encoding")
 async def ssh_encoding(request: Request):
     b = await read_body(request)

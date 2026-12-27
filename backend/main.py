@@ -122,9 +122,9 @@ async def save_settings(request: Request):
 
 
 # ---------------- 业务路由（按领域拆分在 app/routers/） ----------------
-from app.routers import audit as r_audit, http as r_http, kb as r_kb, modbus as r_modbus, records as r_records, scenario as r_scenario, serial as r_serial, sftp as r_sftp, ssh as r_ssh, s7 as r_s7, update as r_update  # noqa: E402
+from app.routers import downloads as r_downloads, audit as r_audit, http as r_http, kb as r_kb, modbus as r_modbus, records as r_records, scenario as r_scenario, serial as r_serial, sftp as r_sftp, ssh as r_ssh, s7 as r_s7, update as r_update  # noqa: E402
 
-for _r in (common.router, r_ssh.router, r_sftp.router, r_modbus.router, r_s7.router, r_serial.router,
+for _r in (common.router, r_downloads.router, r_ssh.router, r_sftp.router, r_modbus.router, r_s7.router, r_serial.router,
            r_scenario.router, r_kb.router, r_http.router, r_update.router, r_audit.router, r_records.router):
     app.include_router(_r)
 

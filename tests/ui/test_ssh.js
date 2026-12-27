@@ -38,14 +38,23 @@ const UP = path.join(__dirname, 'tmp-upload.txt');
     await page.waitForTimeout(400);
   };
 
+  const DL_DIR = path.join(__dirname, 'shots', 'downloads-v124');
+
   try {
     await nav(page, 'SSH 远程管理');
 
-    // 0. v1.1.23：未连接（SFTP 不可用）时远程文件面板给出 sz 提示
+    // 0. v1.1.24：远程文件面板不再显示「SFTP 不可用也能下载」提示条；先指定固定下载目录用于验证落盘
+    fs.rmSync(DL_DIR, { recursive: true, force: true });
+    fs.mkdirSync(DL_DIR, { recursive: true });
+    await page.evaluate(async (dir) => {
+      await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ downloadDir: dir }) });
+    }, DL_DIR);
     await page.waitForTimeout(700);
-    const hintBefore = await pg().locator('#utw-sz-hint').count().catch(() => 0);
-    const hintTxtBefore = hintBefore ? await pg().locator('#utw-sz-hint').innerText().catch(() => '') : '';
-    c.check('未连接/SFTP 不可用时显示 sz 下载提示', hintBefore === 1 && hintTxtBefore.includes('sz <文件>'), `count=${hintBefore} txt=${hintTxtBefore.slice(0, 60)}`);
+    const hintCount = await pg().locator('#utw-sz-hint').count().catch(() => 0);
+    const filesPanelTxt = await pg().locator('.card.files').innerText().catch(() => '');
+    c.check('远程文件面板不再显示 SFTP 不可用提示条', hintCount === 0 && !filesPanelTxt.includes('SFTP 不可用也能下载'), `hint=${hintCount}`);
+    await clearToasts(page);
+    await shot(page, 'ssh-t00-files-panel');
 
     // 1. 新建主机连接
     await page.locator('button:visible', { hasText: '新建主机' }).first().click();
@@ -62,7 +71,6 @@ const UP = path.join(__dirname, 'tmp-upload.txt');
 
     const termText = async () => (await pg().locator('.xterm-rows').innerText().catch(() => ''));
     c.check('终端显示欢迎语', (await termText()).includes('Welcome to utw mock ssh server'), (await termText()).slice(0, 80));
-    c.check('SFTP 可用后 sz 兜底提示自动移除', (await pg().locator('#utw-sz-hint').count().catch(() => 0)) === 0, 'hint=' + (await pg().locator('#utw-sz-hint').count().catch(() => 0)));
     c.check('连接记录已保存', (await pg().locator('.rec').count()) > 0, 'rec=' + (await pg().locator('.rec').count()));
     c.check('顶部状态为已连接', (await page.locator('.pill').first().innerText()).includes('已连接'), await page.locator('.pill').first().innerText());
 
@@ -79,22 +87,26 @@ const UP = path.join(__dirname, 'tmp-upload.txt');
     c.check('终端输入命令并返回输出', t1.includes('hello-from-term') && t1.split('hello-from-term').length >= 3, t1.slice(-160));
     await shot(page, 'ssh-t02-term-echo');
 
-    // 2b. v1.1.23：终端输入 sz 被接管为命令通道下载（不依赖 SFTP / ZMODEM）
+    // 2b. v1.1.24：终端输入 sz 被接管 → POST /api/ssh/download 按设置的下载目录落盘
     await page.locator('.xterm').click();
     await clearToasts(page);
-    const szRespP = page.waitForResponse((r) => /\/api\/ssh\/exec-download$/.test(r.url()) && r.request().method() === 'POST', { timeout: 8000 }).catch(() => null);
-    const szDlP = page.waitForEvent('download', { timeout: 8000 }).catch(() => null);
+    const szRespP = page.waitForResponse((r) => /\/api\/ssh\/download$/.test(r.url()) && r.request().method() === 'POST', { timeout: 8000 }).catch(() => null);
     await page.keyboard.type('sz /hello.txt');
     await page.keyboard.press('Enter');
     const szResp = await szRespP;
-    const szBody = szResp ? await szResp.body().catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
-    c.check('sz 命令被接管并走后端 exec-download', !!szResp && szResp.status() === 200 && szBody.toString('utf8').includes('hello from utw mock ssh server'),
-      szResp ? `HTTP ${szResp.status()} body=${JSON.stringify(szBody.toString('utf8'))}` : '未发出请求');
-    const szToast = await waitToast('已下载 hello.txt', 8000);
-    c.check('sz 下载完成提示文件名与大小', !!szToast && /字节/.test(szToast), szToast || JSON.stringify(await toasts(page)));
-    const szDl = await szDlP;
-    c.check('sz 触发本地文件下载', !!szDl && szDl.suggestedFilename() === 'hello.txt', szDl ? szDl.suggestedFilename() : '无下载事件');
-    if (szDl) await safeSave(szDl, path.join(__dirname, 'shots', 'sz-hello.txt')).catch(() => {});
+    const szJson = szResp ? await szResp.json().catch(() => ({})) : {};
+    c.check('sz 命令被接管并走后端保存接口 /api/ssh/download', !!szResp && szResp.status() === 200 && szJson.saved === true && szJson.name === 'hello.txt' && szJson.path === path.join(DL_DIR, 'hello.txt'), szResp ? `HTTP ${szResp.status()} ${JSON.stringify(szJson)}` : '未发出请求');
+    let szContent = '';
+    for (let i = 0; i < 25; i++) {
+      if (fs.existsSync(path.join(DL_DIR, 'hello.txt'))) {
+        szContent = fs.readFileSync(path.join(DL_DIR, 'hello.txt'), 'utf8');
+        if (szContent.includes('hello from utw mock ssh server')) break;
+      }
+      await page.waitForTimeout(120);
+    }
+    c.check('sz 按设置的下载目录落盘且内容正确', szContent.includes('hello from utw mock ssh server'), `exists=${fs.existsSync(path.join(DL_DIR, 'hello.txt'))} content=${szContent.slice(0, 60)}`);
+    const szToast = await waitToast('已保存 hello.txt', 8000);
+    c.check('sz 下载完成提示文件名、大小与保存路径', !!szToast && /字节/.test(szToast) && szToast.includes(DL_DIR), szToast || JSON.stringify(await toasts(page)));
     await shot(page, 'ssh-t02b-sz');
 
     // 3. 快捷命令片段
@@ -223,17 +235,26 @@ const UP = path.join(__dirname, 'tmp-upload.txt');
     const saveT = await waitToast('已保存', 5000);
     c.check('编辑器保存成功', !!saveT && fs.readFileSync(path.join(SFTP_ROOT, 'tmp-upload.txt'), 'utf8').includes('edited by uitest'), saveT || fs.readFileSync(path.join(SFTP_ROOT, 'tmp-upload.txt'), 'utf8'));
 
-    // 15. 下载文件
+    // 15. 下载文件（v1.1.24：走后端 /api/sftp/download-save 保存到设置的下载目录）
     await page.waitForTimeout(600);
-    const dl2Promise = page.waitForEvent('download', { timeout: 6000 }).catch(() => null);
+    await clearToasts(page);
+    const sftpDlRespP = page.waitForResponse((r) => /\/api\/sftp\/download-save$/.test(r.url()) && r.request().method() === 'POST', { timeout: 6000 }).catch(() => null);
     await ctxClick('tmp-upload.txt', '下载');
-    const dl2 = await dl2Promise;
-    c.check('SFTP 下载文件', !!dl2, dl2 ? dl2.suggestedFilename() : '无下载事件');
-    if (dl2) {
-      const savePath = path.join(__dirname, 'shots', 'downloaded-tmp-upload.txt');
-      await safeSave(dl2, savePath);
-      c.check('下载文件内容正确', fs.existsSync(savePath) && fs.readFileSync(savePath, 'utf8').includes('edited by uitest'), fs.existsSync(savePath) ? fs.readFileSync(savePath, 'utf8').slice(0, 60) : 'no file');
+    const sftpDlResp = await sftpDlRespP;
+    const sftpDlJson = sftpDlResp ? await sftpDlResp.json().catch(() => ({})) : {};
+    const savePath = path.join(DL_DIR, 'tmp-upload.txt');
+    c.check('SFTP 下载走保存接口并按设置的下载目录落盘', !!sftpDlResp && sftpDlResp.status() === 200 && sftpDlJson.saved === true && sftpDlJson.path === savePath, sftpDlResp ? `HTTP ${sftpDlResp.status()} ${JSON.stringify(sftpDlJson)}` : '无响应');
+    let dlContent = '';
+    for (let i = 0; i < 25; i++) {
+      if (fs.existsSync(savePath)) {
+        dlContent = fs.readFileSync(savePath, 'utf8');
+        if (dlContent.includes('edited by uitest')) break;
+      }
+      await page.waitForTimeout(120);
     }
+    c.check('下载文件内容正确', dlContent.includes('edited by uitest'), fs.existsSync(savePath) ? dlContent.slice(0, 60) : 'no file');
+    const sftpDlToast = await waitToast(savePath, 6000);
+    c.check('SFTP 下载 toast 显示保存路径与大小', !!sftpDlToast && /字节/.test(sftpDlToast) && sftpDlToast.includes(savePath), sftpDlToast || JSON.stringify(await toasts(page)));
 
     // 16. 删除文件（confirm）
     const tDel = Date.now();
@@ -297,6 +318,10 @@ const UP = path.join(__dirname, 'tmp-upload.txt');
     c.check('测试脚本异常', false, e.message);
     await shot(page, 'ssh-error').catch(() => {});
   }
+  // 恢复默认下载设置（每次询问保存位置），避免影响其它测试模块
+  await page.evaluate(async () => {
+    await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ downloadDir: '' }) });
+  }).catch(() => {});
   c.check('页面无 JS 运行时错误', errors.length === 0, errors.slice(0, 3).join(' | '));
   const ok = c.summary();
   fs.writeFileSync(path.join(__dirname, 'result-ssh.json'), JSON.stringify(c.results, null, 1));

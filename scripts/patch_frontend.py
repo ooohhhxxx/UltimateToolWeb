@@ -20,6 +20,7 @@ L. 场景「导出场景」改走 GET /api/scenario/{id}/export（已保存场�
    原版本地导出并提示不脱敏；「导入场景」改走 POST /api/scenario/import（同名自动改名入库、非法步骤计数、
    兼容旧版 utweb-scenario 文件），导入后刷新列表并载入首个场景（v1.1.21）。
 M. 批量 / 循环运行面板由 assets/utw-ui-fix.js 以纯 DOM 方式注入场景页（不改 Vue 模板），本脚本不涉及。
+N. SFTP 单文件下载改调 POST /api/sftp/download-save（按设置「下载路径」/ 系统另存为对话框保存，无对话框环境回退原 <a download>）；打包下载结果改由 utw-ui-fix.js 的 __utwSaveBlob 调 POST /api/download/save 保存（v1.1.24）。
 
 用法：python scripts/patch_frontend.py [dist_dir]
 默认 dist_dir = frontend/v1.1.9-dist
@@ -189,6 +190,36 @@ NEW_K = ('function y(){if(o)try{fetch("/api/window/always-on-top",{method:"POST"
          'headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!!m.alwaysOnTop})})'
          '.catch(function(){})}catch(e){}}')
 
+# ---------- N. SFTP 下载保存位置（v1.1.24） ----------
+MARK_N = "/api/sftp/download-save"
+OLD_N1 = (
+    'function qe(Me){const De=document.createElement("a");De.href=$t.downloadUrl(U,O.path),'
+    'De.download=O.name,document.body.appendChild(De),De.click(),De.remove(),'
+    'ae.dlProgress=0,ae.dlNative=!1,r(Me,"ok")}'
+)
+NEW_N1 = (
+    'function qe(Me){ae.__utwBusy=!0;fetch("/api/sftp/download-save",{method:"POST",'
+    'headers:{"Content-Type":"application/json"},'
+    'body:JSON.stringify({session_id:U,path:O.path})})'
+    '.then(function(x){return x.json().catch(function(){return{}}).then(function(j){'
+    'if(!x.ok)throw new Error(j.error||("HTTP "+x.status));return j})})'
+    '.then(function(j){'
+    'if(j.fallback){const De=document.createElement("a");De.href=$t.downloadUrl(U,O.path);'
+    'De.download=O.name;document.body.appendChild(De);De.click();De.remove();r(Me,"ok");return}'
+    'if(j.canceled){r("已取消下载 "+O.name,"info");return}'
+    'r("已保存 "+j.name+" → "+j.path+"（"+j.size+" 字节）","ok")})'
+    '.catch(function(e){r(e&&e.message||"下载失败","err")})'
+    '.then(function(){ae.__utwBusy=!1;ae.downloading=!1;ae.dlProgress=0;ae.dlNative=!1;ae.dlCtrl=null})}'
+)
+OLD_N2 = 'finally{ae.downloading=!1,ae.dlCtrl=null}'
+NEW_N2 = 'finally{!ae.__utwBusy&&(ae.downloading=!1),ae.dlCtrl=null}'
+OLD_N3 = 'Ui(await $t.zipBlob(H,L,ge,U.dlCtrl.signal),ge),r(`已打包下载 ${L.length} 项`,"ok"),te.value=[]'
+MARK_N3 = "window.__utwSaveBlob?"
+NEW_N3 = (
+    '(window.__utwSaveBlob?await window.__utwSaveBlob(await $t.zipBlob(H,L,ge,U.dlCtrl.signal),ge)'
+    ':(Ui(await $t.zipBlob(H,L,ge,U.dlCtrl.signal),ge),!0))&&(te.value=[])'
+)
+
 SCRIPT_TAGS = (
     ("utw-settings-fix.js", '    <script src="/assets/utw-settings-fix.js" defer></script>'),
     ("utw-v115-fix.js", '    <script src="/assets/utw-v115-fix.js" defer></script>'),
@@ -298,8 +329,8 @@ def apply_js(s: str) -> tuple[str, list[str]]:
     else:
         raise SystemExit(f"[K2] 未找到唯一的补丁锚点（count={s.count(OLD_K2)}），前端产物版本不符")
 
-    # I2
-    if MARK_I2 in s:
+    # I2（N 段替换 qe 后原 MARK_I2 不再存在，以 MARK_N 判断已应用）
+    if MARK_I2 in s or MARK_N in s:
         msgs.append("I2 SFTP 下载状态条: 已是补丁版本，跳过")
     elif s.count(OLD_I4) == 1:
         s = s.replace(OLD_I4, NEW_I4)
@@ -315,6 +346,18 @@ def apply_js(s: str) -> tuple[str, list[str]]:
         msgs.append("L 场景导出/导入接后端: 导出走脱敏接口、导入走后端入库（兼容旧版客户端文件）")
     else:
         raise SystemExit(f"[L] 未找到唯一的补丁锚点（count={s.count(OLD_L)}），前端产物版本不符")
+
+    # N
+    if MARK_N in s:
+        msgs.append("N SFTP 下载保存位置: 已是补丁版本，跳过")
+    elif s.count(OLD_N1) == 1 and s.count(OLD_N2) == 1 and s.count(OLD_N3) == 1:
+        s = s.replace(OLD_N1, NEW_N1).replace(OLD_N2, NEW_N2).replace(OLD_N3, NEW_N3)
+        msgs.append("N SFTP 下载保存位置: 单文件走 /api/sftp/download-save、打包下载走 __utwSaveBlob（另存为/下载路径）")
+    else:
+        raise SystemExit(
+            f"[N] 未找到唯一的补丁锚点（qe={s.count(OLD_N1)} finally={s.count(OLD_N2)} zip={s.count(OLD_N3)}），"
+            "前端产物版本不符"
+        )
 
     return s, msgs
 
