@@ -32,13 +32,13 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.24/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.25/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.24：下载保存位置——移除远程文件面板的「SFTP 不可用」提示条；设置新增「下载路径」（留空 = 每次下载弹出系统「另存为」自选位置，"
-    "填目录 = 直接保存到该目录且同名自动改名）；终端 sz、SFTP 单文件与打包下载统一按此规则保存，"
-    "无对话框环境自动回退浏览器下载；新增 /api/ssh/download、/api/sftp/download-save、/api/download/save、/api/dialog/pick-folder。"
+    "v1.1.25：无 SFTP 设备的命令通道文件管理兜底——SFTP 子系统握手失败（EOF during negotiation 等）时自动改用 SSH exec 通道"
+    "（ls/stat/cat/mv/rm/mkdir/chmod，流式读写）驱动文件面板、上传、下载、打包与文本编辑；"
+    "带一次 SFTP 重试与 ls 回退解析，只读模式照常拦截写操作；会话新增 sftp_mode（sftp/exec）。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。

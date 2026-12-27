@@ -4,9 +4,9 @@
   "slug": "ssh-sftp-eof-negotiation",
   "title": "SSH 能登录但 SFTP 报 EOF during negotiation",
   "protocol": "ssh",
-  "symptoms": "SSH 命令能执行，切到文件页报 EOF during negotiation；下载/上传全部失败",
+  "symptoms": "SSH 命令能执行，但打开文件页提示 SFTP 不可用或报 EOF during negotiation / Channel closed.；v1.1.24 及更早版本下载/上传全部失败",
   "cause": "目标设备（交换机、工控机、嵌入式 Linux）没有安装 sftp-server 子系统，SSH 通道建立后在开 SFTP 会话时被服务端关闭。不是网络问题，也不是密码问题。",
-  "remedy": "改用 SSH 命令方式操作文件（cat/ls/dd/base64 走 exec）；或在设备上启用 SFTP 子系统（修改 sshd_config 的 Subsystem sftp 行）。本工具里 SFTP 与终端是独立通道，SFTP 不可用不影响终端。",
+  "remedy": "v1.1.25 起本工具会自动改用 SSH 命令通道文件管理（ExecFS：ls/stat/cat/cat>/mv/rm/mkdir/chmod 走 exec），文件面板、下载、上传、编辑照常可用，无需手工处理；如想用原生 SFTP，可在设备上安装 sftp-server 并启用 sshd_config 的 Subsystem sftp 行。同类客户端 Electerm 在 SFTP 握手失败时也是用 shell 命令回退实现文件管理。",
   "tags": "sftp,eof during negotiation,子系统,交换机,工控机",
   "builtin": 1
  },

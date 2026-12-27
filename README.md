@@ -1,6 +1,8 @@
-# UltimateToolWeb — 调试工具（v1.1.24 下载保存位置版）
+# UltimateToolWeb — 调试工具（v1.1.25 无 SFTP 命令通道文件管理版）
 
-> **当前发布版本：v1.1.24**（2026-12-27，下载保存位置版：移除远程文件面板的「SFTP 不可用也能下载」提示条；设置 →「日志与数据」新增「下载路径」——留空 = 每次下载弹出系统「另存为」对话框自选位置（记住上次目录），填写目录 = 直接保存到该目录（同名自动加序号，支持「选择…」文件夹对话框、手动输入与恢复「每次询问」）；终端 `sz`、SFTP 单文件与 SFTP 打包下载统一按此规则保存到本机并提示保存路径；无系统对话框环境自动回退浏览器下载；新增 `POST /api/ssh/download`、`POST /api/sftp/download-save`、`POST /api/download/save`、`POST /api/dialog/pick-folder` 与 `services/filedlg.py` / `downloads.py`）。
+> **当前发布版本：v1.1.25**（2026-12-27，无 SFTP 命令通道文件管理版：当设备没有可用的 SFTP 子系统（`open_sftp` 报 `EOF during negotiation` / `Channel closed.` 等）时，自动改用 SSH `exec` 命令通道（`ls`/`stat`/`cat`/`mv`/`rm`/`mkdir`/`rmdir`/`chmod`）驱动文件面板——列目录、进入/返回、新建目录、重命名、改权限、上传、下载（沿用下载路径/另存为）、打包下载与文本编辑保存全部照常可用；原生 SFTP 失败会重试一次再降级，`stat` 不可用时回退解析 `ls -la`；只读模式仍拦截全部写操作；会话接口新增 `sftp_mode`（`sftp` / `exec`）。新增 `services/exec_fs.py`；tests/ui 新增第 13 个模块「SSH 命令通道文件管理」与无 SFTP 模拟 sshd（端口 2223）。
+>
+> **v1.1.24**（2026-12-27，下载保存位置版：移除远程文件面板的「SFTP 不可用也能下载」提示条；设置 →「日志与数据」新增「下载路径」——留空 = 每次下载弹出系统「另存为」对话框自选位置（记住上次目录），填写目录 = 直接保存到该目录（同名自动加序号，支持「选择…」文件夹对话框、手动输入与恢复「每次询问」）；终端 `sz`、SFTP 单文件与 SFTP 打包下载统一按此规则保存到本机并提示保存路径；无系统对话框环境自动回退浏览器下载；新增 `POST /api/ssh/download`、`POST /api/sftp/download-save`、`POST /api/download/save`、`POST /api/dialog/pick-folder` 与 `services/filedlg.py` / `downloads.py`）。
 >
 > **v1.1.23**（2026-12-27，终端 sz 接管下载版：在 SSH 终端里输入 `sz <文件>` 会被客户端接管——拦截回车并发送 Ctrl+U 清行，改调 `POST /api/ssh/exec-download` 经 SSH 命令通道（`wc -c` 校验大小 + `base64` 取回内容，上限 16MB、下载后字节数校验）生成浏览器下载，不依赖 SFTP 子系统或 ZMODEM，适合 sshd 无 SFTP 的嵌入式设备；相对路径按终端提示符里的当前目录解析，支持多文件与含空格/引号路径；SFTP 不可用时远程文件面板显示「sz 可用」提示。后端只读模式对命令下载放行（纯读取，记审计），对外 `POST /api/ssh/exec` 仍被只读拦截）。
 >
@@ -40,7 +42,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| SSH 远程管理 | 多会话标签、xterm 终端（快捷键/片段/查找/日志/编码/时间戳）、SFTP 文件管理（上传下载/编辑/权限/重命名/递归删除/打包下载）、连接记录 |
+| SSH 远程管理 | 多会话标签、xterm 终端（快捷键/片段/查找/日志/编码/时间戳）、SFTP 文件管理（上传下载/编辑/权限/重命名/递归删除/打包下载；无 SFTP 子系统时自动改用命令通道文件管理兜底）、连接记录 |
 | Modbus TCP/RTU/ASCII | 连接管理、四类点位读写、点位表监控、HEX/DEC 显示 |
 | S7 PLC | Rack/Slot 连接、DB/M/I/Q 地址读写（BOOL/BYTE/WORD/INT/DWORD/DINT/REAL）、读块 HEX、地址表批量轮询 |
 | 串口调试 | 串口枚举、参数配置、实时流接收、HEX/文本发送、接收导出、编码切换 |
@@ -63,8 +65,8 @@ UltimateToolWeb/
       paths.py               资源目录、数据目录（%APPDATA%/UltimateToolWeb，UTW_DATA_DIR 可覆盖）
       store.py               SQLite 存储层（kv / records / kb_custom / scenarios / http_history / scenario_runs / audit_logs）+ 默认设置
       data/                  内置数据：kb_builtin.json（13 条知识库）、http_templates.json（4 个 RCS 模板）
-      services/              audit / ssh / modbus / s7 / serial_service / kb / http_client / scenario / update / update_sig / downloads / filedlg
-    tests/                   pytest（102 项，含接口契约 / 功能 / SQLite 存储 / 清单验签 / 下载保存位置 / v1.1.15~v1.1.24 新能力，全部用假客户端或本地 mock，不依赖真实设备）
+      services/              audit / ssh / exec_fs / modbus / s7 / serial_service / kb / http_client / scenario / update / update_sig / downloads / filedlg
+    tests/                   pytest（110 项，含接口契约 / 功能 / SQLite 存储 / 清单验签 / 下载保存位置 / 命令通道文件管理 / v1.1.15~v1.1.25 新能力，全部用假客户端或本地 mock，不依赖真实设备）
   frontend/
     v1.1.9-dist/             原版 v1.1.9 前端构建产物（发布默认使用）
     src/                     自研 Vue3 界面（可选，默认不构建）

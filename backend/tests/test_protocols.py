@@ -409,7 +409,7 @@ def test_ssh_terminal_ws_binary_protocol_and_exec(client):
         # 会话元信息 / 列表契约
         ss = client.get("/api/ssh/sessions").json()
         item = ss["sessions"][0]
-        assert set(item) == {"session_id", "connected", "meta", "sftp", "sftp_error"}
+        assert set(item) == {"session_id", "connected", "meta", "sftp", "sftp_error", "sftp_mode"}
         assert item["meta"] == {"host": "10.0.0.5", "port": 22, "username": "root", "encoding": "utf-8"}
         assert ss["active"] == sess.id
         assert client.post("/api/ssh/activate", json={"session_id": sess.id}).json() == {"ok": True}

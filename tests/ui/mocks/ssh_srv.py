@@ -10,6 +10,7 @@ import posixpath
 import re
 import shutil
 import socket
+import stat as stat_module
 import subprocess
 import threading
 import time
@@ -29,9 +30,70 @@ from paramiko import (
     SFTPServerInterface,
 )
 
-HOST, PORT = "127.0.0.1", 2222
+HOST, PORT = "127.0.0.1", int(os.environ.get("UTW_MOCK_PORT") or 2222)
 USER, PASSWORD = "test", "test123"
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "sftp_root"))
+# v1.1.25：可指定独立根目录，并模拟没有 SFTP 子系统（Dropbear/BusyBox 类设备）的 sshd
+ROOT = os.path.abspath(os.environ.get("UTW_MOCK_ROOT") or os.path.join(os.path.dirname(__file__), "sftp_root"))
+NO_SFTP = (os.environ.get("UTW_MOCK_NO_SFTP") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _first_word(text):
+    """解析 shell 文本的第一个单词（支持 POSIX 单引号与 '\'' 转义）。"""
+    i, n, out = 0, len(text), []
+    while i < n and text[i].isspace():
+        i += 1
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            break
+        if c == "'":
+            i += 1
+            while i < n and text[i] != "'":
+                out.append(text[i]); i += 1
+            i += 1
+        elif c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    i += 1
+                out.append(text[i]); i += 1
+            i += 1
+        elif c == "\\" and i + 1 < n:
+            i += 1; out.append(text[i]); i += 1
+        else:
+            out.append(c); i += 1
+    return "".join(out)
+
+
+def _shell_words(text):
+    """把简单命令拆成参数列表（支持单/双引号与反斜杠转义）。"""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        buf = []
+        while i < n and not text[i].isspace():
+            c = text[i]
+            if c == "'":
+                i += 1
+                while i < n and text[i] != "'":
+                    buf.append(text[i]); i += 1
+                i += 1
+            elif c == '"':
+                i += 1
+                while i < n and text[i] != '"':
+                    if text[i] == "\\" and i + 1 < n:
+                        i += 1
+                    buf.append(text[i]); i += 1
+                i += 1
+            elif c == "\\" and i + 1 < n:
+                i += 1; buf.append(text[i]); i += 1
+            else:
+                buf.append(c); i += 1
+        out.append("".join(buf))
+    return out
 
 
 def _init_root():
@@ -232,9 +294,142 @@ class Server(paramiko.ServerInterface):
         threading.Thread(target=self._exec, args=(channel, command), daemon=True).start()
         return True
 
+    def check_channel_subsystem_request(self, channel, name):
+        if NO_SFTP and name == "sftp":
+            # v1.1.25：模拟 Dropbear/BusyBox 类无 sftp-server 的 sshd——子系统请求先被受理，
+            # 随后会话立刻关闭，客户端 paramiko 读到 EOF 报 "EOF during negotiation"
+            def _close_later():
+                time.sleep(0.03)
+                try:
+                    channel.close()
+                except Exception:
+                    pass
+            threading.Thread(target=_close_later, daemon=True).start()
+            return True
+        return super().check_channel_subsystem_request(channel, name)
+
+    @staticmethod
+    def _fs_reply(chan, rc=0, out=b"", err=b""):
+        try:
+            if out:
+                chan.sendall(out)
+            if err:
+                chan.sendall_stderr(err)
+            chan.send_exit_status(rc)
+        except Exception:
+            pass
+
+    def _exec_fs_cmd(self, chan, cmd):
+        """v1.1.25：模拟无 SFTP 设备的命令通道文件操作（ls/stat/cat/mv/rm/mkdir/chmod）。
+
+        命令格式与 backend/app/services/exec_fs.py 的 ExecFS 一致，直接操作 ROOT 下的本地目录。
+        返回 True 表示已处理（调用方不再走真实 subprocess）。
+        """
+        c = cmd.strip()
+        if c == "echo utw-exec-ok":
+            self._fs_reply(chan, 0, b"utw-exec-ok\n")
+            return True
+        if c.startswith("cd ") and "for f in * .[!.]* ..?*" in c:
+            d = _first_word(c[3:])
+            try:
+                local = _local(d)
+                if not os.path.isdir(local):
+                    raise FileNotFoundError(d)
+                for name in sorted(os.listdir(local)):
+                    st = os.lstat(os.path.join(local, name))
+                    line = f"{stat_module.filemode(st.st_mode)}|{st.st_size}|{int(st.st_mtime)}|./{name}\n"
+                    chan.sendall(line.encode("utf-8"))
+                chan.send_exit_status(0)
+            except Exception as e:  # noqa: BLE001
+                self._fs_reply(chan, 3, err=f"cd: can't cd to {d}: {e}\n".encode("utf-8", "replace"))
+            return True
+        if c.startswith("stat ") and "-c" in c:
+            words = _shell_words(c)
+            follow = "-L" in words
+            args = [w for w in words[1:] if not w.startswith("-")]
+            if len(args) >= 2:
+                path_arg = args[-1]
+                try:
+                    local = _local(path_arg)
+                    st = os.stat(local) if follow else os.lstat(local)
+                    line = f"{stat_module.filemode(st.st_mode)}|{st.st_size}|{int(st.st_mtime)}|{path_arg}\n"
+                    chan.sendall(line.encode("utf-8"))
+                    chan.send_exit_status(0)
+                except Exception as e:  # noqa: BLE001
+                    self._fs_reply(chan, 1, err=f"stat: cannot stat '{path_arg}': {e}\n".encode("utf-8", "replace"))
+                return True
+        if c.startswith("cat > "):
+            path_arg = _first_word(c[6:])
+            try:
+                local = _local(path_arg)
+                data = b""
+                while True:
+                    chunk = chan.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                with open(local, "wb") as f:
+                    f.write(data)
+                chan.send_exit_status(0)
+            except Exception as e:  # noqa: BLE001
+                self._fs_reply(chan, 1, err=f"cat: {path_arg}: {e}\n".encode("utf-8", "replace"))
+            return True
+        if c.startswith("cat "):
+            path_arg = _first_word(c[4:])
+            try:
+                local = _local(path_arg)
+                if os.path.isdir(local):
+                    raise IsADirectoryError(path_arg)
+                with open(local, "rb") as f:
+                    data = f.read()
+                if data:
+                    chan.sendall(data)
+                chan.send_exit_status(0)
+            except Exception as e:  # noqa: BLE001
+                self._fs_reply(chan, 1, err=f"cat: {path_arg}: {e}\n".encode("utf-8", "replace"))
+            return True
+        for prefix, op in (("mkdir ", "mkdir"), ("rmdir ", "rmdir"), ("rm ", "rm"), ("mv ", "mv"), ("chmod ", "chmod")):
+            if c.startswith(prefix):
+                words = _shell_words(c[len(prefix):])
+                try:
+                    if op == "mkdir":
+                        path_arg = words[-1] if words else ""
+                        local = _local(path_arg)
+                        if os.path.exists(local):
+                            raise FileExistsError(path_arg)
+                        os.mkdir(local)
+                    elif op == "rmdir":
+                        path_arg = words[-1] if words else ""
+                        os.rmdir(_local(path_arg))
+                    elif op == "rm":
+                        path_arg = words[-1] if words else ""
+                        local = _local(path_arg)
+                        if os.path.isdir(local):
+                            raise IsADirectoryError(path_arg)
+                        os.remove(local)
+                    elif op == "mv":
+                        if len(words) < 2:
+                            raise ValueError("missing operand")
+                        src, dst = _local(words[-2]), _local(words[-1])
+                        if os.path.isdir(dst):
+                            dst = os.path.join(dst, os.path.basename(src))
+                        os.replace(src, dst)
+                    elif op == "chmod":
+                        mode_s, path_arg = words[0], words[-1]
+                        os.chmod(_local(path_arg), int(mode_s, 8))
+                    chan.send_exit_status(0)
+                except Exception as e:  # noqa: BLE001
+                    self._fs_reply(chan, 1, err=f"{op}: {e}\n".encode("utf-8", "replace"))
+                return True
+        return False
+
     def _exec(self, chan, command):
         try:
+            time.sleep(0.05)  # 等 transport 先发出 CHANNEL_SUCCESS（快速回复时避免竞态关闭）
             cmd = command.decode("utf-8", "replace")
+            if self._exec_fs_cmd(chan, cmd):
+                time.sleep(0.05)
+                return
             # v1.1.23：命令通道下载（终端 sz 接管）——在本机 mock 中用 wc -c / base64 模拟远端读取
             m = re.match(r"^(wc -c|base64) < '([^']*)'$", cmd)
             if m:
@@ -326,7 +521,8 @@ class Server(paramiko.ServerInterface):
 
 def handle_client(conn):
     transport = paramiko.Transport(conn)
-    transport.set_subsystem_handler("sftp", SFTPServer, StubSFTPServer)
+    if not NO_SFTP:
+        transport.set_subsystem_handler("sftp", SFTPServer, StubSFTPServer)
     transport.add_server_key(HOST_KEY)
     transport.start_server(server=Server())
     while transport.is_active():
@@ -341,7 +537,7 @@ def main():
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((HOST, PORT))
     srv.listen(20)
-    print(f"ssh/sftp mock on {HOST}:{PORT} user={USER} pass={PASSWORD} root={ROOT}", flush=True)
+    print(f"ssh/sftp mock on {HOST}:{PORT} user={USER} pass={PASSWORD} root={ROOT} no_sftp={NO_SFTP}", flush=True)
     while True:
         conn, _ = srv.accept()
         threading.Thread(target=handle_client, args=(conn,), daemon=True).start()

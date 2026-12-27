@@ -20,6 +20,7 @@ CDP = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:9336"
 
 TESTS = [
     ("SSH 远程管理", "test_ssh.js"),
+    ("SSH 命令通道文件管理", "test_ssh_execfs.js"),
     ("Modbus TCP", "test_modbus.js"),
     ("S7 PLC", "test_s7.js"),
     ("串口调试", "test_serial.js"),
@@ -66,7 +67,7 @@ def main() -> None:
     status["phase"] = "running"
     status["started_ts"] = time.time()
     write_status()
-    log(f"开始测试：v1.1.19 · 虚拟桌面窗口 · {len(TESTS)} 个模块")
+    log(f"开始测试：v1.1.25 · 虚拟桌面窗口 · {len(TESTS)} 个模块")
     env = os.environ.copy()
     env["UTW_CDP"] = CDP
     total_pass = 0

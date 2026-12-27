@@ -3,8 +3,9 @@
 
 契约对齐 v1.1.9：
 - connect / reconnect → {"session_id"(32 位 hex), "label", "meta": {"host","port","username","encoding"},
-                          "connected", "sftp", "sftp_error", "host", "port", "username"}
-- sessions → {"sessions": [{"session_id","connected","meta","sftp","sftp_error"}], "active": sid|null}
+                          "connected", "sftp", "sftp_error", "sftp_mode", "host", "port", "username"}
+- sessions → {"sessions": [{"session_id","connected","meta","sftp","sftp_error","sftp_mode"}], "active": sid|null}
+  sftp_mode（v1.1.25）："sftp" 原生 SFTP；"exec" SFTP 子系统不可用时用 SSH exec 命令通道兜底（ExecFS，文件面板同样可用）。
 - activate → {"ok": true}；disconnect → {"ok": true}（会话不存在时 200 + {"ok": false, "error": "会话不存在"}）
 - exec → {"status": exit_status, "out": stdout, "err": stderr}
 - POST /api/ssh/exec-download（v1.1.23）→ 二进制文件流；Content-Disposition + X-Filename（URI 编码）带文件名。
@@ -28,10 +29,13 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
+import logging
+
 import paramiko
 
 from ..contract import ApiError
 from . import audit
+from .exec_fs import ExecFS
 from .sftp_ops import (  # noqa: F401  (常量对外保留在 ssh 模块命名空间)
     MAX_TEXT_BYTES,
     MAX_UPLOAD_RECORDS,
@@ -41,6 +45,9 @@ from .sftp_ops import (  # noqa: F401  (常量对外保留在 ssh 模块命名�
 
 # 命令通道下载上限（v1.1.23）：base64 文本经 exec 一次读入内存，过大易拖慢/爆内存，超过时提示改用其他方式
 MAX_EXEC_DOWNLOAD_BYTES = 16 * 1024 * 1024
+
+
+log = logging.getLogger("utw.ssh")
 
 
 class _ExecStopped(Exception):
@@ -57,6 +64,7 @@ class SSHSession:
     label: str = ""
     connected: bool = True
     sftp_error: str | None = None
+    sftp_mode: str | None = None  # "sftp" | "exec" | None（v1.1.25）
     created_at: float = field(default_factory=time.time)
     last_active: float = field(default_factory=time.time)
     client: paramiko.SSHClient | None = None
@@ -78,6 +86,7 @@ class SSHSession:
             "meta": self.meta(),
             "sftp": self.sftp is not None,
             "sftp_error": self.sftp_error,
+            "sftp_mode": self.sftp_mode,
         }
 
     def full(self) -> dict:
@@ -88,6 +97,7 @@ class SSHSession:
             "connected": bool(self.connected),
             "sftp": self.sftp is not None,
             "sftp_error": self.sftp_error,
+            "sftp_mode": self.sftp_mode,
             "host": self.host,
             "port": self.port,
             "username": self.username,
@@ -139,6 +149,33 @@ class SSHManager(SftpOpsMixin):
         client.connect(**kw)
         return client
 
+    def _open_sftp_or_exec(self, client, encoding: str, label: str):
+        """建立文件通道（v1.1.25）：优先原生 SFTP（失败稍候重试一次），仍失败则探测 exec 兜底。
+
+        部分嵌入式设备（Dropbear/BusyBox 等）没有 sftp-server，open_sftp 会报 EOF during negotiation；
+        但 SSH exec 通道可用，此时挂载 ExecFS（ls/stat/cat/mv/rm 等命令）让文件面板与下载照常工作。
+
+        Returns:
+            (sftp_obj_or_None, sftp_error_or_None, sftp_mode: "sftp"|"exec"|None)
+        """
+        sftp, err = None, None
+        for attempt in (0, 1):
+            try:
+                sftp = client.open_sftp()
+                return sftp, None, "sftp"
+            except Exception as exc:
+                err = str(exc) or exc.__class__.__name__
+                if attempt == 0:
+                    time.sleep(0.3)
+        try:
+            fs = ExecFS(client, encoding=encoding or "utf-8")
+            if fs.probe():
+                log.info("SFTP 不可用（%s），%s 改用命令通道文件管理", err, label)
+                return fs, err, "exec"
+        except Exception:
+            log.debug("探测命令通道文件管理失败", exc_info=True)
+        return None, err, None
+
     def _open(self, host: str, port: int, username: str, password, key_path, passphrase,
               encoding: str, label: str, timeout: float, connect_id: str | None = None) -> SSHSession:
         cancel = threading.Event()
@@ -164,14 +201,11 @@ class SSHManager(SftpOpsMixin):
                 tr.set_keepalive(30)
         except Exception:
             pass
-        sftp, sftp_error = None, None
-        try:
-            sftp = client.open_sftp()
-        except Exception as exc:
-            sftp_error = str(exc) or exc.__class__.__name__
+        sess_label = label or f"{host}:{port}"
+        sftp, sftp_error, sftp_mode = self._open_sftp_or_exec(client, encoding, sess_label)
         sess = SSHSession(
             id=uuid.uuid4().hex, host=host, port=port, username=username, encoding=encoding,
-            label=label or f"{host}:{port}", connected=True, sftp_error=sftp_error,
+            label=sess_label, connected=True, sftp_error=sftp_error, sftp_mode=sftp_mode,
             client=client, sftp=sftp,
             creds={"password": password or None, "key_path": key_path or None, "passphrase": passphrase or None},
         )
@@ -230,18 +264,16 @@ class SSHManager(SftpOpsMixin):
                                        creds.get("key_path"), creds.get("passphrase"), 10)
         except Exception as exc:
             raise ApiError("重连失败：" + (str(exc) or exc.__class__.__name__)) from None
-        sftp, sftp_error = None, None
-        try:
-            sftp = client.open_sftp()
-        except Exception as exc:
-            sftp_error = str(exc) or exc.__class__.__name__
+        sftp, sftp_error, sftp_mode = self._open_sftp_or_exec(
+            client, old.encoding, old.label or f"{old.host}:{old.port}"
+        )
         with self._lock:
             self._sessions.pop(old.id, None)
             self._close_session(old)
         sess = SSHSession(
             id=uuid.uuid4().hex, host=old.host, port=old.port, username=old.username,
             encoding=old.encoding, label=old.label, connected=True, sftp_error=sftp_error,
-            client=client, sftp=sftp, creds=dict(creds),
+            sftp_mode=sftp_mode, client=client, sftp=sftp, creds=dict(creds),
         )
         with self._lock:
             self._sessions[sess.id] = sess
@@ -313,6 +345,8 @@ class SSHManager(SftpOpsMixin):
         except LookupError:
             raise ApiError("不支持的编码：" + str(encoding)) from None
         sess.encoding = enc
+        if isinstance(sess.sftp, ExecFS):
+            sess.sftp.encoding = enc
         return {"ok": True, "encoding": sess.encoding}
 
     # ---------------- 命令 ----------------
