@@ -9,7 +9,8 @@
 - activate → {"ok": true}；disconnect → {"ok": true}（会话不存在时 200 + {"ok": false, "error": "会话不存在"}）
 - exec → {"status": exit_status, "out": stdout, "err": stderr}
 - POST /api/ssh/exec-download（v1.1.23）→ 二进制文件流；Content-Disposition + X-Filename（URI 编码）带文件名。
-  不依赖 SFTP：经 exec 执行 ``wc -c < 文件`` 与 ``base64 < 文件`` 取回内容，供终端 ``sz <文件>`` 本地接管下载；只读模式放行（纯读取）。
+  不依赖 SFTP：先 ``wc -c < 文件`` 探测大小（wc 不可用时跳过），再经 exec 通道 ``cat < 文件`` 流式读取原始字节
+  （v1.1.26 起不再依赖远端 base64，部分嵌入式设备没有该命令），供终端 ``sz <文件>`` 本地接管下载；只读模式放行（纯读取）。
 - WS /api/ssh/terminal：服务端 → 二进制帧（远端原始字节），控制消息用文本 JSON {"type":"closed"|"error", ...}；
   客户端 → 普通文本为键盘输入，{"type":"resize","cols":x,"rows":y} 为窗口尺寸
 - SFTP list → {"path", "files": [{"name","path","size","mtime","mtime_str","is_dir","is_link","mode"}]}
@@ -50,6 +51,43 @@ MAX_EXEC_DOWNLOAD_BYTES = 16 * 1024 * 1024
 log = logging.getLogger("utw.ssh")
 
 
+def _shq(path: str) -> str:
+    """POSIX shell 单引号转义（内部的 ' 写成 '\''）。"""
+    return "'" + str(path).replace("'", "'\\''") + "'"
+
+
+def session_alive(sess) -> bool:
+    """会话传输层是否仍可用（v1.1.26）：SSH 连接被网络/对端断开后，paramiko transport 会变为 inactive。
+
+    测试/模拟客户端没有 get_transport 或传输层对象时按 connected 字段判断，避免误报断开。
+    """
+    if sess is None or not sess.connected or sess.client is None:
+        return False
+    get_tr = getattr(sess.client, "get_transport", None)
+    if get_tr is None:
+        return True
+    try:
+        tr = get_tr()
+    except Exception:
+        return False
+    if tr is None:
+        return True
+    is_active = getattr(tr, "is_active", None)
+    if callable(is_active):
+        try:
+            if not is_active():
+                return False
+        except Exception:
+            return False
+    is_auth = getattr(tr, "is_authenticated", None)
+    if callable(is_auth):
+        try:
+            return bool(is_auth())
+        except Exception:
+            return False
+    return True
+
+
 class _ExecStopped(Exception):
     """exec 收到外部停止信号（v1.1.20）：用于与超时/连接异常区分，最终统一抛 ApiError("已停止")。"""
 
@@ -79,10 +117,14 @@ class SSHSession:
     def host_label(self) -> str:
         return f"{self.host}:{self.port}"
 
+    def alive(self) -> bool:
+        """当前是否真能收发数据（传输层 inactive 时返回 False，供列表显示真实连接状态）。"""
+        return session_alive(self)
+
     def brief(self) -> dict:
         return {
             "session_id": self.id,
-            "connected": bool(self.connected),
+            "connected": self.alive(),
             "meta": self.meta(),
             "sftp": self.sftp is not None,
             "sftp_error": self.sftp_error,
@@ -94,7 +136,7 @@ class SSHSession:
             "session_id": self.id,
             "label": self.label or self.host_label(),
             "meta": self.meta(),
-            "connected": bool(self.connected),
+            "connected": self.alive(),
             "sftp": self.sftp is not None,
             "sftp_error": self.sftp_error,
             "sftp_mode": self.sftp_mode,
@@ -370,6 +412,8 @@ class SSHManager(SftpOpsMixin):
             raise ApiError("会话不存在或已断开", 404)
         if not sess.connected or sess.client is None:
             raise ApiError("SSH 未连接")
+        if not sess.alive():
+            raise ApiError("SSH 连接已断开，请点击「重连」")
         cmd = str(cmd or "")
         if not cmd.strip():
             return {"status": 0, "out": "", "err": ""}
@@ -469,22 +513,128 @@ class SSHManager(SftpOpsMixin):
                 except Exception:
                     pass
 
-    def exec_download(self, sid: str, path: str, timeout: float = 60.0) -> tuple[str, bytes]:
-        """命令通道下载远端文件（v1.1.23，替代设备不支持的 SFTP / ZMODEM ``sz``）。
+    def exec_bytes(self, sid: str, cmd: str, timeout: float = 60.0, stop_evt=None,
+                   max_bytes: int | None = None) -> tuple[int, bytes, bytes]:
+        """经 SSH exec 通道执行命令并原样返回字节输出（v1.1.26；不做文本解码，适合二进制文件读取）。
 
-        先 ``wc -c < 路径`` 校验大小（上限 MAX_EXEC_DOWNLOAD_BYTES），再 ``base64 < 路径`` 取内容并在本地解码；
-        纯读取操作，只读模式放行；不依赖 SFTP 子系统或远端 base64 以外工具。
+        供终端 ``sz`` 下载使用 ``cat < 文件`` 流式读取（不依赖远端 base64）；只读模式由调用方语义保证
+        （exec_download 专用）。循环中每 ~10ms 检查 stop_evt 与超时；累计输出超过 max_bytes 立即中止。
+
+        Returns:
+            (exit_status, stdout_bytes, stderr_bytes)
+        """
+        sess = self._get(sid)
+        if sess is None:
+            raise ApiError("会话不存在或已断开", 404)
+        if not sess.connected or sess.client is None:
+            raise ApiError("SSH 未连接")
+        if not sess.alive():
+            raise ApiError("SSH 连接已断开，请点击「重连」")
+        try:
+            timeout = max(1.0, min(float(timeout or 60), 600.0))
+        except (TypeError, ValueError):
+            timeout = 60.0
+        try:
+            raw = cmd.encode(sess.encoding, errors="replace")
+        except LookupError:
+            raw = cmd.encode("utf-8", errors="replace")
+
+        out_chunks: list[bytes] = []
+        err_chunks: list[bytes] = []
+        total = 0
+        chan = None
+        try:
+            with sess.io_lock:
+                client = sess.client
+            _in, stdout, _stderr = client.exec_command(raw, timeout=timeout)
+            chan = getattr(stdout, "channel", stdout)
+            deadline = time.time() + timeout
+
+            def _over() -> None:
+                if max_bytes and total > max_bytes:
+                    raise ApiError(f"文件过大：输出超过上限 {max_bytes // (1024 * 1024)} MB，已中止")
+
+            while True:
+                if stop_evt is not None and stop_evt.is_set():
+                    raise _ExecStopped()
+                got = False
+                while True:
+                    try:
+                        if not chan.recv_ready():
+                            break
+                        chunk = chan.recv(65536)
+                    except Exception:
+                        break
+                    if not chunk:
+                        break
+                    out_chunks.append(chunk)
+                    total += len(chunk)
+                    got = True
+                    _over()
+                while True:
+                    try:
+                        if not chan.recv_stderr_ready():
+                            break
+                        chunk = chan.recv_stderr(65536)
+                    except Exception:
+                        break
+                    if not chunk:
+                        break
+                    err_chunks.append(chunk)
+                    got = True
+                closed = bool(getattr(chan, "closed", False))
+                try:
+                    exit_ready = bool(chan.exit_status_ready())
+                except Exception:
+                    exit_ready = closed
+                if exit_ready and not got:
+                    break
+                if closed and not got:
+                    break
+                if time.time() >= deadline:
+                    raise TimeoutError(f"命令执行超时（{timeout:g} 秒），已中断等待")
+                if not got:
+                    time.sleep(0.01)
+
+            try:
+                rc = int(chan.recv_exit_status())
+            except Exception:
+                rc = -1
+            sess.last_active = time.time()
+            return rc, b"".join(out_chunks), b"".join(err_chunks)
+        except (_ExecStopped,):
+            raise ApiError("已停止") from None
+        except ApiError:
+            raise
+        except Exception as exc:
+            msg = str(exc) or exc.__class__.__name__
+            if not msg.startswith("命令执行超时"):
+                msg = "命令执行失败：" + msg
+            raise ApiError(msg) from None
+        finally:
+            if chan is not None:
+                try:
+                    chan.close()
+                except Exception:
+                    pass
+
+    def exec_download(self, sid: str, path: str, timeout: float = 60.0) -> tuple[str, bytes]:
+        """命令通道下载远端文件（v1.1.23 引入，替代设备不支持的 SFTP / ZMODEM ``sz``；v1.1.26 改 cat 流式）。
+
+        v1.1.26 起不再依赖远端 ``base64``（部分精简 BusyBox 设备没有该命令，曾导致 sz 下载报
+        「base64: not found」）：先 ``wc -c < 路径`` 做大小探测与上限保护（wc 不可用时跳过），
+        再以 ``cat < 路径`` 经 exec 通道流式读取原始字节并校验长度。纯读取操作，只读模式放行。
 
         Args:
             sid: 会话 ID；空字符串时使用当前活动会话。
             path: 远端文件路径（支持空格与单引号，命令中用 POSIX 单引号转义）。
-            timeout: base64 阶段执行超时秒数（1~600）。
+            timeout: 读取阶段超时秒数（1~600）。
 
         Returns:
             (文件名, 文件字节)；文件名为路径最后一段。
 
         Raises:
-            ApiError: 会话不存在/未连接、路径为空、文件不可读、超出大小上限、远端不支持 base64 或解码/长度校验失败。
+            ApiError: 会话不存在/未连接/已断开、路径为空、文件不可读、超出大小上限或长度校验失败。
         """
         sid = str(sid or "").strip() or str(self._active_id or "")
         sess = self._get(sid)
@@ -492,6 +642,8 @@ class SSHManager(SftpOpsMixin):
             raise ApiError("会话不存在或已断开", 404)
         if not sess.connected or sess.client is None:
             raise ApiError("SSH 未连接")
+        if not sess.alive():
+            raise ApiError("SSH 连接已断开，请点击「重连」")
         raw = str(path or "").strip()
         if not raw or "\x00" in raw:
             raise ApiError("请填写远端文件路径（例如 sz /devinfo/xxx.json）")
@@ -499,39 +651,38 @@ class SSHManager(SftpOpsMixin):
             timeout = max(1.0, min(float(timeout or 60.0), 600.0))
         except (TypeError, ValueError):
             timeout = 60.0
-        q = "'" + raw.replace("'", "'\\''") + "'"
+        q = _shq(raw)
 
-        def _run(cmd: str, t: float) -> dict:
-            try:
-                return self.exec(sid, cmd, t, allow_readonly=True)
-            except ApiError as e:
-                if e.message == "已停止":
-                    raise
-                raise ApiError(f"命令下载失败：{e.message}") from None
-
-        # 1) 先问大小：既用于上限保护，也用于下载后长度校验
-        r_size = _run(f"wc -c < {q}", min(15.0, max(3.0, timeout)))
-        size_text = str(r_size.get("out") or "").strip().split()
-        if int(r_size.get("status") or 0) != 0 or not size_text or not size_text[0].isdigit():
+        # 1) 大小探测：上限保护 + 下载后长度校验；远端缺 wc / 输出异常时不阻断，直接流式读取
+        size: int | None = None
+        r_size: dict = {}
+        try:
+            r_size = self.exec(sid, f"wc -c < {q}", min(15.0, max(3.0, timeout)), allow_readonly=True)
+        except ApiError as e:
+            if e.message == "已停止":
+                raise
+            r_size = {"status": 127, "out": "", "err": e.message}
+        status = int(r_size.get("status") or 0)
+        words = str(r_size.get("out") or "").strip().split()
+        if status == 0 and words and words[0].isdigit():
+            size = int(words[0])
+            if size > MAX_EXEC_DOWNLOAD_BYTES:
+                raise ApiError(
+                    f"文件过大（{size} 字节）：命令下载上限 {MAX_EXEC_DOWNLOAD_BYTES // (1024 * 1024)} MB，"
+                    "请改用启用 SFTP 的方式下载"
+                )
+        elif status not in (0, 127):
+            # 0 = wc 正常结束但输出不是数字（继续流式读取）；127 = 设备没有 wc；其余按读取失败处理
             detail = (str(r_size.get("err") or r_size.get("out") or "").strip() or "文件不存在或无权限")[:200]
             raise ApiError(f"远端文件无法读取（{raw}）：{detail}")
-        size = int(size_text[0])
-        if size > MAX_EXEC_DOWNLOAD_BYTES:
-            raise ApiError(
-                f"文件过大（{size} 字节）：命令下载上限 {MAX_EXEC_DOWNLOAD_BYTES // (1024 * 1024)} MB，"
-                "请改用启用 SFTP 的方式下载"
-            )
-        # 2) base64 取回内容
-        r_b64 = _run(f"base64 < {q}", timeout)
-        if int(r_b64.get("status") or 0) != 0:
-            detail = (str(r_b64.get("err") or r_b64.get("out") or "").strip() or "设备可能不支持 base64 命令")[:200]
-            raise ApiError(f"远端 base64 读取失败（{raw}）：{detail}")
-        b64 = re.sub(r"\s+", "", str(r_b64.get("out") or ""))
-        try:
-            data = base64.b64decode(b64, validate=True) if b64 else b""
-        except Exception:
-            raise ApiError("远端 base64 输出无法解码（设备可能不支持 base64 命令或输出被截断）") from None
-        if len(data) != size:
+
+        # 2) cat 流式读取原始字节（不依赖 base64）
+        rc, data, err = self.exec_bytes(sid, f"cat < {q}", timeout=timeout,
+                                        max_bytes=MAX_EXEC_DOWNLOAD_BYTES)
+        if rc != 0:
+            detail = err.decode(sess.encoding or "utf-8", errors="replace").strip()[:200]
+            raise ApiError(f"远端读取失败（{raw}）：{detail or f'cat 退出码 {rc}'}")
+        if size is not None and len(data) != size:
             raise ApiError(f"下载校验失败：远端声明 {size} 字节，实际取回 {len(data)} 字节（输出可能被截断）")
         name = raw.rstrip("/").rsplit("/", 1)[-1] or "download.bin"
         audit.log("ssh", "exec-download", target=raw[:200], new_value=f"{len(data)} bytes", ok=True,

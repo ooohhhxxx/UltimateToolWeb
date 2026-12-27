@@ -159,6 +159,33 @@ const UP = path.join(__dirname, 'tmp-upload-exec.txt');
     c.check('命令通道下载 toast 显示保存路径', !!dlToast && /字节/.test(dlToast), dlToast || JSON.stringify(await toasts(page)));
     await shot(page, 'sshx-t03-downloaded');
 
+    // 10b. v1.1.26：无 SFTP 会话在终端输入 sz → /api/ssh/download → ExecFS（cat 流式，设备无 base64 也可用）
+    await clearToasts(page);
+    const szP = page.waitForResponse((r) => /\/api\/ssh\/download$/.test(r.url()) && r.request().method() === 'POST', { timeout: 8000 }).catch(() => null);
+    await page.locator('.xterm').click();
+    await page.keyboard.type('sz /hello.txt');
+    await page.keyboard.press('Enter');
+    const szR = await szP;
+    const szJ = szR ? await szR.json().catch(() => ({})) : {};
+    const szOk = !!szR && szR.status() === 200 && szJ.saved === true && fs.existsSync(szJ.path || '') && fs.readFileSync(szJ.path, 'utf8').includes('hello from utw mock ssh server');
+    c.check('无 SFTP 设备终端 sz 接管下载成功', szOk, szR ? `HTTP ${szR.status()} ${JSON.stringify(szJ)}` : '未发出请求');
+    const szT = await waitToast('已保存 hello.txt', 6000);
+    c.check('终端 sz 下载完成提示', !!szT && /字节/.test(szT), szT || JSON.stringify(await toasts(page)));
+
+    // 10c. v1.1.26：exec 通道 cat 流式读取——直接调 exec-download，mock 设备对 base64 一律回 127（模拟精简 BusyBox）
+    const raw = await page.evaluate(async (sid) => {
+      const r = await fetch('/api/ssh/exec-download', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sid, path: '/hello.txt' }) });
+      const buf = await r.arrayBuffer();
+      return { status: r.status, text: new TextDecoder().decode(buf), len: buf.byteLength };
+    }, act.session_id);
+    c.check('exec 通道 cat 流式读取不依赖 base64（字节原样）', raw.status === 200 && raw.text.includes('hello from utw mock ssh server'), JSON.stringify(raw).slice(0, 160));
+    // 文件不存在：wc 探测阶段给出明确错误
+    const raw404 = await page.evaluate(async (sid) => {
+      const r = await fetch('/api/ssh/exec-download', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sid, path: '/no-such-file.bin' }) });
+      return { status: r.status, body: await r.text() };
+    }, act.session_id);
+    c.check('exec 通道下载不存在的文件返回明确错误', raw404.status === 400 && /无法读取/.test(raw404.body), JSON.stringify(raw404).slice(0, 160));
+
     // 11. 下载 docs/readme.md（进入子目录再下载，验证相对/多级路径）
     await pg().locator('tr, .sftp-row, td').filter({ hasText: 'docs' }).first().dblclick().catch(async () => {
       await page.getByText('docs', { exact: true }).first().dblclick();

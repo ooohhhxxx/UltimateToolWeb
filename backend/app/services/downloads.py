@@ -164,7 +164,23 @@ def _write_atomic(path: str, data: bytes) -> None:
 
 
 def save_ssh_download(manager, sid: str, path: str, timeout: float = 60.0) -> dict:
-    """命令通道下载（sz 接管）并按 downloadDir / 另存为对话框落盘。"""
+    """终端 ``sz`` 下载并按 downloadDir / 另存为对话框落盘。
+
+    v1.1.26：会话已有文件通道（原生 SFTP，或 v1.1.25 的命令通道 ExecFS）时优先走它——SFTP 为二进制安全传输，
+    不依赖远端 ``wc`` / ``cat``；失败（非用户取消）再回落到 exec 通道的 ``cat`` 流式读取。
+    """
+    sess = None
+    try:
+        sess = manager._get(sid or manager._active_id)
+    except Exception:  # noqa: BLE001
+        sess = None
+    if sess is not None and getattr(sess, "sftp", None) is not None and hasattr(manager, "sftp_download_iter"):
+        try:
+            return save_sftp_download(manager, sid, path)
+        except ApiError as e:
+            if "已停止" in str(getattr(e, "message", "")):
+                raise
+            log.warning("文件通道下载失败，改用 exec 通道：%s", getattr(e, "message", e))
     fname, data = manager.exec_download(sid, path, timeout)
     plan = prepare_target(fname, "保存远程文件")
     if plan.get("fallback"):

@@ -374,7 +374,7 @@ class Server(paramiko.ServerInterface):
             except Exception as e:  # noqa: BLE001
                 self._fs_reply(chan, 1, err=f"cat: {path_arg}: {e}\n".encode("utf-8", "replace"))
             return True
-        if c.startswith("cat "):
+        if c.startswith("cat ") and not c[4:].lstrip().startswith("<"):  # `cat < 文件` 交给下方的下载分支
             path_arg = _first_word(c[4:])
             try:
                 local = _local(path_arg)
@@ -430,17 +430,23 @@ class Server(paramiko.ServerInterface):
             if self._exec_fs_cmd(chan, cmd):
                 time.sleep(0.05)
                 return
-            # v1.1.23：命令通道下载（终端 sz 接管）——在本机 mock 中用 wc -c / base64 模拟远端读取
-            m = re.match(r"^(wc -c|base64) < '([^']*)'$", cmd)
+            # v1.1.23：命令通道下载（终端 sz 接管）——在本机 mock 中模拟远端读取。
+            # v1.1.26：按精简 BusyBox 设备处理——有 wc / cat、没有 base64（base64 一律 127），验证不依赖 base64。
+            m = re.match(r"^(wc -c|base64|cat) < (.+)$", cmd)
             if m:
-                rel = m.group(2).lstrip("/")
-                local = os.path.abspath(os.path.join(ROOT, rel))
+                op, rel = m.group(1), _shell_words(m.group(2))[0] if _shell_words(m.group(2)) else ""
+                if op == "base64":
+                    chan.sendall(b"sh: base64: not found\n")
+                    chan.send_exit_status(127)
+                    return
+                local = os.path.abspath(os.path.join(ROOT, rel.lstrip("/")))
                 if not (local == ROOT or local.startswith(ROOT + os.sep)) or not os.path.isfile(local):
                     chan.sendall(b"No such file or directory\n")
                     chan.send_exit_status(1)
                     return
-                data = open(local, "rb").read()
-                chan.sendall((f"{len(data)}\n").encode() if m.group(1) == "wc -c" else base64.b64encode(data))
+                with open(local, "rb") as fh:
+                    data = fh.read()
+                chan.sendall((f"{len(data)}\n").encode() if op == "wc -c" else data)
                 chan.send_exit_status(0)
                 return
             r = subprocess.run(cmd, shell=True, capture_output=True, timeout=20, cwd=ROOT)
@@ -471,6 +477,8 @@ class Server(paramiko.ServerInterface):
     def _shell(self, chan):
         prompt = b"test@utw-mock:~$ "
         buf = b""
+        hist: list = []   # 已执行命令（v1.1.26：模拟 shell 历史）
+        esc = 0           # 转义序列解析状态：0 普通 / 1 已见 ESC / 2 已见 ESC[
         chan.sendall(b"Welcome to utw mock ssh server\r\n" + prompt)
         try:
             while True:
@@ -479,10 +487,25 @@ class Server(paramiko.ServerInterface):
                     break
                 for b in data:
                     ch = bytes([b])
+                    if esc == 1:
+                        esc = 2 if ch == b"[" else 0
+                        continue
+                    if esc == 2:
+                        # ↑（ESC [ A）：重新显示上一条已执行命令（busybox ash 的历史回调行为）
+                        if ch == b"A" and hist:
+                            buf = hist[-1].encode()
+                            chan.sendall(b"\x1b[K" + prompt + buf)
+                        esc = 0
+                        continue
+                    if ch == b"\x1b":
+                        esc = 1
+                        continue
                     if ch == b"\r" or ch == b"\n":
                         chan.sendall(b"\r\n")
                         cmd = buf.decode("utf-8", "replace").strip()
                         buf = b""
+                        if cmd:
+                            hist.append(cmd)
                         if cmd in ("exit", "logout"):
                             chan.sendall(b"bye\r\n")
                             chan.close()

@@ -32,13 +32,13 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.25/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.26/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.25：无 SFTP 设备的命令通道文件管理兜底——SFTP 子系统握手失败（EOF during negotiation 等）时自动改用 SSH exec 通道"
-    "（ls/stat/cat/mv/rm/mkdir/chmod，流式读写）驱动文件面板、上传、下载、打包与文本编辑；"
-    "带一次 SFTP 重试与 ls 回退解析，只读模式照常拦截写操作；会话新增 sftp_mode（sftp/exec）。"
+    "v1.1.26：终端 sz 下载修复——设备没有 base64 命令时改用 cat 流式读取，不再报 base64: not found；"
+    "有 SFTP / 文件通道时优先走文件通道；不带文件的 sz 给出用法提示，翻历史 / Tab 补全后仍能识别；"
+    "SSH 连接被断开后明确提示点击「重连」。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。

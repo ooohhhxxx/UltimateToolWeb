@@ -141,6 +141,14 @@ def logs_open():
         pass
     log.info("用户打开运行日志：%s", path)
     try:
+        # v1.1.26：运行日志为缓冲写入，打开前主动 flush，避免编辑器打开时文件还是空的
+        for h in logging.getLogger().handlers:
+            flush = getattr(h, "flush", None)
+            if callable(flush):
+                flush()
+    except Exception:
+        pass
+    try:
         if os.name == "nt" and not os.environ.get("UTW_NO_OPEN_LOG"):
             os.startfile(str(path))  # type: ignore[attr-defined]
         elif os.name != "nt":

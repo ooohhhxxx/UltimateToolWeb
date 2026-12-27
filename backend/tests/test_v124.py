@@ -2,7 +2,6 @@
 """v1.1.24 能力测试：下载保存位置（downloadDir / 另存为对话框 / 回退浏览器）与文件夹选择。"""
 from __future__ import annotations
 
-import base64
 import os
 from urllib.parse import quote
 
@@ -22,12 +21,17 @@ def _add_session(sid: str, client=None):
 
 
 def _fake_exec(payload: bytes):
+    """v1.1.26：wc 探测走 exec，cat 流式读取走 exec_bytes。"""
     def fake(sid, cmd, timeout=15, stop_evt=None, allow_readonly=False):
         if cmd.startswith("wc -c < "):
             return {"status": 0, "out": f"{len(payload)}\n", "err": ""}
-        if cmd.startswith("base64 < "):
-            return {"status": 0, "out": base64.b64encode(payload).decode(), "err": ""}
         return {"status": 1, "out": "", "err": "unexpected"}
+
+    def fake_bytes(sid, cmd, timeout=60.0, stop_evt=None, max_bytes=None):
+        assert cmd.startswith("cat < ")
+        return 0, payload, b""
+
+    fake.bytes = fake_bytes
     return fake
 
 
@@ -69,7 +73,9 @@ def test_ssh_download_saves_to_configured_dir_and_auto_renames(client, tmp_path,
     sid = "a" * 32
     payload = '{"solar": 42}\n'.encode("utf-8")
     _add_session(sid)
-    monkeypatch.setattr(ssh, "exec", _fake_exec(payload))
+    _fe = _fake_exec(payload)
+    monkeypatch.setattr(ssh, "exec", _fe)
+    monkeypatch.setattr(ssh, "exec_bytes", _fe.bytes)
     dl_dir = tmp_path / "downloads"
     client.post("/api/settings", json={"downloadDir": str(dl_dir)})
     try:
@@ -97,7 +103,9 @@ def test_ssh_download_dialog_cancel_fallback_and_errors(client, tmp_path, monkey
     sid = "b" * 32
     payload = b"bin\x00data\xff"
     _add_session(sid)
-    monkeypatch.setattr(ssh, "exec", _fake_exec(payload))
+    _fe = _fake_exec(payload)
+    monkeypatch.setattr(ssh, "exec", _fe)
+    monkeypatch.setattr(ssh, "exec_bytes", _fe.bytes)
     client.post("/api/settings", json={"downloadDir": ""})
     try:
         # 另存为对话框：用户选择路径

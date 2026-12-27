@@ -109,6 +109,58 @@ const UP = path.join(__dirname, 'tmp-upload.txt');
     c.check('sz 下载完成提示文件名、大小与保存路径', !!szToast && /字节/.test(szToast) && szToast.includes(DL_DIR), szToast || JSON.stringify(await toasts(page)));
     await shot(page, 'ssh-t02b-sz');
 
+    // 2c. v1.1.26：会话有 SFTP 时 sz 优先走 SFTP（不依赖远端 wc / cat / base64）——审计里应记为 sftp download
+    const auditSz = await page.evaluate(async () => {
+      const j = await fetch('/api/audit/logs?proto=sftp').then((r) => r.json());
+      return (j.logs || []).filter((l) => l.action === 'download').map((l) => l.target);
+    });
+    c.check('有 SFTP 的会话 sz 优先经 SFTP 下载（审计 sftp/download）', auditSz.includes('/hello.txt'), JSON.stringify(auditSz));
+
+    // 2d. v1.1.26：不带文件的 sz —— 只提示用法，不下发给设备、不发下载请求
+    await clearToasts(page);
+    let szReqSeen = false;
+    const onReq = (r) => { if (/\/api\/ssh\/(download|exec-download)$/.test(r.url())) szReqSeen = true; };
+    page.on('request', onReq);
+    await page.keyboard.type('sz');
+    await page.waitForTimeout(150);
+    await page.keyboard.press('Enter');
+    const usageToast = await waitToast('sz 用法', 4000);
+    await page.waitForTimeout(600);
+    page.off('request', onReq);
+    const termAfterBare = await termText();
+    c.check('不带文件的 sz 只提示用法、不下发设备、不发下载请求', !!usageToast && !szReqSeen && !/not recognized|不是内部或外部|not found/i.test(termAfterBare),
+      `toast=${usageToast || ''} req=${szReqSeen} term=${JSON.stringify(termAfterBare.slice(-120))}`);
+    await shot(page, 'ssh-t02d-sz-usage');
+
+    // 2e. v1.1.26：行缓冲追踪丢失（按 Home 移动光标）后，从终端回显识别 sz 仍然接管；同名文件自动改名
+    await clearToasts(page);
+    const sz2P = page.waitForResponse((r) => /\/api\/ssh\/download$/.test(r.url()) && r.request().method() === 'POST', { timeout: 8000 }).catch(() => null);
+    await page.keyboard.type('sz /hello.txt');
+    await page.keyboard.press('Home');
+    await page.waitForTimeout(250);
+    await page.keyboard.press('Enter');
+    const sz2 = await sz2P;
+    const sz2Json = sz2 ? await sz2.json().catch(() => ({})) : {};
+    const sz2Path = path.join(DL_DIR, 'hello (2).txt');
+    c.check('追踪丢失（Home 键）后 sz 仍被接管并自动改名保存', !!sz2 && sz2.status() === 200 && sz2Json.saved === true && sz2Json.path === sz2Path && fs.existsSync(sz2Path),
+      sz2 ? JSON.stringify(sz2Json) : '未发出请求');
+    await page.waitForTimeout(600);
+
+    // 2f. v1.1.26：方向键翻历史回调的普通命令不被误拦截
+    await page.keyboard.type('echo utw-hist-126');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(500);
+    await page.keyboard.press('ArrowUp');
+    await page.waitForTimeout(250);
+    await page.keyboard.press('Enter');
+    let tHist = '';
+    for (let i = 0; i < 20; i++) {
+      tHist = await termText();
+      if (tHist.split('utw-hist-126').length >= 5) break;
+      await page.waitForTimeout(200);
+    }
+    c.check('方向键翻历史的普通命令正常下发执行', tHist.split('utw-hist-126').length >= 5, JSON.stringify(tHist.slice(-160)));
+
     // 3. 快捷命令片段
     await pg().locator('button', { hasText: '片段' }).click();
     await page.waitForTimeout(400);

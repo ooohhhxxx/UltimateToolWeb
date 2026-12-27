@@ -4,8 +4,10 @@
  * 3) 场景编排页注入「批量 / 循环」运行面板：变量集 dataset 批量运行、循环轮次/间隔/失败即停、
  *    停止、保存变量集到场景，并自绘运行状态与每次执行汇总（v1.1.21）；未保存提示/「保存并运行」/
  *    运行期禁用原运行按钮（v1.1.22）
- * 4) SSH 终端接管 ZMODEM `sz <文件>`：不依赖 SFTP / ZMODEM，改走 SSH 命令通道（wc + base64）
- *    取回文件并按下载保存位置落盘；相对路径按终端提示符里的当前目录解析（v1.1.23；v1.1.24 接入保存位置）
+ * 4) SSH 终端接管 ZMODEM `sz <文件>`：不依赖 SFTP / ZMODEM，改走 SSH 命令通道（v1.1.26 起为 wc + cat 流式，
+ *    不再依赖设备的 base64；会话有 SFTP 时优先走 SFTP）取回文件并按下载保存位置落盘；相对路径按终端提示符里
+ *    的当前目录解析（v1.1.23；v1.1.24 接入保存位置；v1.1.26 无参数 sz 给出用法提示、方向键翻历史/Tab 补全/
+ *    粘贴后仍能识别）
  * 5) 下载保存位置（v1.1.24）：移除 SFTP 不可用提示条；设置页注入「下载路径」行（留空 = 每次弹「另存为」，
  *    填目录 = 直接保存且同名自动改名）；SFTP 单文件/打包与终端 sz 下载统一按此规则保存
  */
@@ -473,11 +475,13 @@
   }
 
   /* ---------------------------------------------------------------------------
-   * 4) SSH 终端 `sz` 接管（v1.1.23）
+   * 4) SSH 终端 `sz` 接管（v1.1.23；v1.1.26 增强）
    *    背景：设备 sshd 没有 SFTP 子系统时（sftp_error: EOF during negotiation）SFTP 面板不可用；
    *    很多嵌入式设备/Linux 习惯用 `sz 文件`（ZMODEM）下载，但 xterm 终端不实现 ZMODEM，表现为没反应。
    *    做法：包装 WebSocket，在终端输入行按回车时识别 `sz [选项] <文件...>`，拦下这次回车并发送 Ctrl+U
-   *    清掉 shell 行缓冲，改调后端命令通道下载（wc -c + base64），再以 <a download> 保存。
+   *    清掉 shell 行缓冲，改调后端下载接口按保存位置落盘。
+   *    v1.1.26：① 行缓冲追踪丢失（↑ 翻历史、Tab 补全）时改从终端回显尾部识别；② 支持括号粘贴；
+   *    ③ 不带文件的 `sz` 直接给用法提示，不再发给设备（设备通常没有 ZMODEM 的 sz，只会报错或卡住）。
    * ------------------------------------------------------------------------- */
   function utwStripAnsi(s) {
     return String(s || "")
@@ -537,7 +541,25 @@
       if (!a || a.charAt(0) === "-") continue; // 跳过 -b / -e 等 ZMODEM 选项
       files.push(a);
     }
-    return files.length ? files : null; // 不带文件（如只用用法提示）放行给远端
+    return files; // v1.1.26：返回数组（空数组 = 不带文件的 sz）；null = 不是 sz
+  }
+
+  // v1.1.26：行缓冲追踪丢失（方向键翻历史 / Tab 补全 / 粘贴）时，从终端回显尾部识别当前输入行。
+  // 只看最后一行，且要求 sz 位于提示符（# $ > %）之后，避免把命令输出里出现的 "sz" 误判。
+  function utwSzFromTail(tail) {
+    var lines = utwStripAnsi(tail).replace(/\r/g, "\n").replace(/\x08/g, "").split("\n");
+    for (var i = lines.length - 1; i >= 0; i--) {
+      var t = lines[i];
+      if (!t.trim()) continue;
+      var m = t.match(/(?:^|[#$>%])\s*sz(\s[^]*)?$/);
+      if (!m) return null;
+      return utwMatchSz("sz" + (m[1] || ""));
+    }
+    return null;
+  }
+
+  function utwSzUsage() {
+    utwToast("sz 用法：sz <文件路径>（本工具已接管 sz，经 SSH 通道直接下载，可一次写多个文件）", "info");
   }
 
   function utwNormalizePath(p) {
@@ -644,19 +666,43 @@
       if (!st || typeof data !== "string" || !data) return origSend.call(this, data);
       if (data.charAt(0) === "{") return origSend.call(this, data); // resize 等控制消息不参与行缓冲
       var out = "";
+      var PASTE_ON = "\x1b[200~", PASTE_OFF = "\x1b[201~";
       for (var i = 0; i < data.length; i++) {
         var ch = data.charAt(i);
+        // v1.1.26：括号粘贴模式（bracketed paste）——粘贴内容仍按普通字符追踪，结束后恢复
+        if (data.substr(i, PASTE_ON.length) === PASTE_ON) {
+          st.line = ""; st.paste = true; out += PASTE_ON; i += PASTE_ON.length - 1; continue;
+        }
+        if (data.substr(i, PASTE_OFF.length) === PASTE_OFF) {
+          st.paste = false; out += PASTE_OFF; i += PASTE_OFF.length - 1; continue;
+        }
         if (ch === "\r" || ch === "\n") {
           var line = st.line;
-          if (ch === "\r" && line) {
+          if (ch === "\r" && st.line !== null) {
             var files = utwMatchSz(line);
             if (files) {
               st.line = "";
-              out += "\x15"; // Ctrl+U：清掉远端 shell 行缓冲里已回显的 "sz ..."
-              try { utwHandleSz(this, files); } catch (e) {}
+              if (!files.length) {
+                // v1.1.26：不带文件的 sz —— 设备上多半没有 ZMODEM 的 sz（或会卡住终端），不再发给远端
+                utwSzUsage();
+                if (line.trim()) out += "\x15";
+              } else {
+                out += "\x15"; // Ctrl+U：清掉远端 shell 行缓冲里已回显的 "sz ..."
+                try { utwHandleSz(this, files); } catch (e) {}
+              }
               continue;
             }
             st.line = "";
+            out += ch;
+          } else if (ch === "\r" && st.line === null) {
+            // 追踪已丢失：从回显尾部识别（方向键翻历史 / Tab 补全后仍能接管 sz）
+            var tailFiles = utwSzFromTail(st.tail);
+            st.line = "";
+            if (tailFiles) {
+              if (!tailFiles.length) utwSzUsage();
+              else { out += "\x15"; try { utwHandleSz(this, tailFiles); } catch (e) {} }
+              continue;
+            }
             out += ch;
           } else {
             st.line = "";
@@ -669,7 +715,7 @@
           st.line = "";
           out += ch;
         } else if (ch === "\x1b" || ch < " ") {
-          st.line = null; // 方向键/历史/Tab 等：撤销追踪，放行远端处理
+          if (!st.paste) st.line = null; // 方向键/历史/Tab 等：撤销追踪，放行远端处理
           out += ch;
         } else {
           if (st.line !== null) st.line += ch;
