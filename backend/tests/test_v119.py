@@ -29,7 +29,9 @@ def test_desktop_wrappers_delegate_to_winapi():
     assert desktop._focus_window(0) is False
     handle, created, _err = desktop._create_named_mutex()
     try:
-        assert bool(created) == bool(handle)
+        # 本机已有安装版实例在运行时 CreateMutexW 会返回有效句柄且 created=False（单实例语义）；
+        # 无实例时为首次创建 created=True。两种情况下句柄都必须有效。
+        assert handle and isinstance(created, bool)
     finally:
         if handle:
             desktop._close_handle(handle)

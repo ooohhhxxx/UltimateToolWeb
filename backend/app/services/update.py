@@ -32,14 +32,13 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.22/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.23/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.22：体验与发布防线——场景未保存/后端不可用时导出须二次确认并标明不脱敏，toast 显示清空的敏感字段数量；"
-    "场景页批量/循环面板增加未保存提示与「保存并运行」，面板运行期间禁用原运行按钮；"
-    "更新清单验签支持多公钥轮换与加密私钥（口令环境变量/显式交互），验签失败与网络故障分开提示；"
-    "scenario 模块拆分为 rules/engine/io，新增版本一键升级与补丁幂等 CI 校验。"
+    "v1.1.23：终端 sz 接管下载——在 SSH 终端输入 sz <文件> 直接下载到本机（经 SSH 命令通道 wc + base64，不依赖 SFTP / ZMODEM；"
+    "相对路径按提示符当前目录解析）；SFTP 不可用（设备无 sftp-server）时在远程文件面板给出说明与用法；"
+    "新增 POST /api/ssh/exec-download（16MB 上限、字节数校验、只读模式放行并记审计）。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。

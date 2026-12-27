@@ -41,6 +41,12 @@ const UP = path.join(__dirname, 'tmp-upload.txt');
   try {
     await nav(page, 'SSH 远程管理');
 
+    // 0. v1.1.23：未连接（SFTP 不可用）时远程文件面板给出 sz 提示
+    await page.waitForTimeout(700);
+    const hintBefore = await pg().locator('#utw-sz-hint').count().catch(() => 0);
+    const hintTxtBefore = hintBefore ? await pg().locator('#utw-sz-hint').innerText().catch(() => '') : '';
+    c.check('未连接/SFTP 不可用时显示 sz 下载提示', hintBefore === 1 && hintTxtBefore.includes('sz <文件>'), `count=${hintBefore} txt=${hintTxtBefore.slice(0, 60)}`);
+
     // 1. 新建主机连接
     await page.locator('button:visible', { hasText: '新建主机' }).first().click();
     const modal = page.locator('.modal-bg:visible .modal').last();
@@ -56,6 +62,7 @@ const UP = path.join(__dirname, 'tmp-upload.txt');
 
     const termText = async () => (await pg().locator('.xterm-rows').innerText().catch(() => ''));
     c.check('终端显示欢迎语', (await termText()).includes('Welcome to utw mock ssh server'), (await termText()).slice(0, 80));
+    c.check('SFTP 可用后 sz 兜底提示自动移除', (await pg().locator('#utw-sz-hint').count().catch(() => 0)) === 0, 'hint=' + (await pg().locator('#utw-sz-hint').count().catch(() => 0)));
     c.check('连接记录已保存', (await pg().locator('.rec').count()) > 0, 'rec=' + (await pg().locator('.rec').count()));
     c.check('顶部状态为已连接', (await page.locator('.pill').first().innerText()).includes('已连接'), await page.locator('.pill').first().innerText());
 
@@ -71,6 +78,24 @@ const UP = path.join(__dirname, 'tmp-upload.txt');
     }
     c.check('终端输入命令并返回输出', t1.includes('hello-from-term') && t1.split('hello-from-term').length >= 3, t1.slice(-160));
     await shot(page, 'ssh-t02-term-echo');
+
+    // 2b. v1.1.23：终端输入 sz 被接管为命令通道下载（不依赖 SFTP / ZMODEM）
+    await page.locator('.xterm').click();
+    await clearToasts(page);
+    const szRespP = page.waitForResponse((r) => /\/api\/ssh\/exec-download$/.test(r.url()) && r.request().method() === 'POST', { timeout: 8000 }).catch(() => null);
+    const szDlP = page.waitForEvent('download', { timeout: 8000 }).catch(() => null);
+    await page.keyboard.type('sz /hello.txt');
+    await page.keyboard.press('Enter');
+    const szResp = await szRespP;
+    const szBody = szResp ? await szResp.body().catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
+    c.check('sz 命令被接管并走后端 exec-download', !!szResp && szResp.status() === 200 && szBody.toString('utf8').includes('hello from utw mock ssh server'),
+      szResp ? `HTTP ${szResp.status()} body=${JSON.stringify(szBody.toString('utf8'))}` : '未发出请求');
+    const szToast = await waitToast('已下载 hello.txt', 8000);
+    c.check('sz 下载完成提示文件名与大小', !!szToast && /字节/.test(szToast), szToast || JSON.stringify(await toasts(page)));
+    const szDl = await szDlP;
+    c.check('sz 触发本地文件下载', !!szDl && szDl.suggestedFilename() === 'hello.txt', szDl ? szDl.suggestedFilename() : '无下载事件');
+    if (szDl) await safeSave(szDl, path.join(__dirname, 'shots', 'sz-hello.txt')).catch(() => {});
+    await shot(page, 'ssh-t02b-sz');
 
     // 3. 快捷命令片段
     await pg().locator('button', { hasText: '片段' }).click();

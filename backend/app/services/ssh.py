@@ -7,6 +7,8 @@
 - sessions → {"sessions": [{"session_id","connected","meta","sftp","sftp_error"}], "active": sid|null}
 - activate → {"ok": true}；disconnect → {"ok": true}（会话不存在时 200 + {"ok": false, "error": "会话不存在"}）
 - exec → {"status": exit_status, "out": stdout, "err": stderr}
+- POST /api/ssh/exec-download（v1.1.23）→ 二进制文件流；Content-Disposition + X-Filename（URI 编码）带文件名。
+  不依赖 SFTP：经 exec 执行 ``wc -c < 文件`` 与 ``base64 < 文件`` 取回内容，供终端 ``sz <文件>`` 本地接管下载；只读模式放行（纯读取）。
 - WS /api/ssh/terminal：服务端 → 二进制帧（远端原始字节），控制消息用文本 JSON {"type":"closed"|"error", ...}；
   客户端 → 普通文本为键盘输入，{"type":"resize","cols":x,"rows":y} 为窗口尺寸
 - SFTP list → {"path", "files": [{"name","path","size","mtime","mtime_str","is_dir","is_link","mode"}]}
@@ -16,9 +18,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import codecs
 import hashlib
 import os
+import re
 import threading
 import time
 import uuid
@@ -34,6 +38,9 @@ from .sftp_ops import (  # noqa: F401  (常量对外保留在 ssh 模块命名�
     MAX_ZIP_BYTES,
     SftpOpsMixin,
 )
+
+# 命令通道下载上限（v1.1.23）：base64 文本经 exec 一次读入内存，过大易拖慢/爆内存，超过时提示改用其他方式
+MAX_EXEC_DOWNLOAD_BYTES = 16 * 1024 * 1024
 
 
 class _ExecStopped(Exception):
@@ -309,7 +316,7 @@ class SSHManager(SftpOpsMixin):
         return {"ok": True, "encoding": sess.encoding}
 
     # ---------------- 命令 ----------------
-    def exec(self, sid: str, cmd: str, timeout: float = 15, stop_evt=None) -> dict:
+    def exec(self, sid: str, cmd: str, timeout: float = 15, stop_evt=None, allow_readonly: bool = False) -> dict:
         """在会话上执行命令。
 
         Args:
@@ -318,6 +325,8 @@ class SSHManager(SftpOpsMixin):
             timeout: 超时秒数（1~600）。
             stop_evt: 可选 threading.Event；置位后在下一个轮询周期（≤50ms）关闭通道并抛
                 ApiError("已停止")，供场景编排的「停止」即时打断长命令（v1.1.20）。
+            allow_readonly: 内部纯读取用途放行只读模式拦截（v1.1.23，仅 exec_download 使用；
+                对外 /api/ssh/exec 始终传默认 False）。
 
         Raises:
             ApiError: 会话不存在 / 未连接 / 只读拦截 / 超时 / 执行失败 / 已停止。
@@ -330,8 +339,8 @@ class SSHManager(SftpOpsMixin):
         cmd = str(cmd or "")
         if not cmd.strip():
             return {"status": 0, "out": "", "err": ""}
-        # 只读模式：SSH 命令可能修改远端文件/服务，统一拦截并记入审计（v1.1.18）
-        if audit.readonly():
+        # 只读模式：SSH 命令可能修改远端文件/服务，统一拦截并记入审计（v1.1.18）；内部只读下载放行（v1.1.23）
+        if audit.readonly() and not allow_readonly:
             audit.block_if_readonly("ssh", "exec", "SSH 执行命令", target=cmd[:200], host=sess.host_label())
         try:
             timeout = max(1.0, min(float(timeout or 15), 600.0))
@@ -425,6 +434,75 @@ class SSHManager(SftpOpsMixin):
                     chan.close()
                 except Exception:
                     pass
+
+    def exec_download(self, sid: str, path: str, timeout: float = 60.0) -> tuple[str, bytes]:
+        """命令通道下载远端文件（v1.1.23，替代设备不支持的 SFTP / ZMODEM ``sz``）。
+
+        先 ``wc -c < 路径`` 校验大小（上限 MAX_EXEC_DOWNLOAD_BYTES），再 ``base64 < 路径`` 取内容并在本地解码；
+        纯读取操作，只读模式放行；不依赖 SFTP 子系统或远端 base64 以外工具。
+
+        Args:
+            sid: 会话 ID；空字符串时使用当前活动会话。
+            path: 远端文件路径（支持空格与单引号，命令中用 POSIX 单引号转义）。
+            timeout: base64 阶段执行超时秒数（1~600）。
+
+        Returns:
+            (文件名, 文件字节)；文件名为路径最后一段。
+
+        Raises:
+            ApiError: 会话不存在/未连接、路径为空、文件不可读、超出大小上限、远端不支持 base64 或解码/长度校验失败。
+        """
+        sid = str(sid or "").strip() or str(self._active_id or "")
+        sess = self._get(sid)
+        if sess is None:
+            raise ApiError("会话不存在或已断开", 404)
+        if not sess.connected or sess.client is None:
+            raise ApiError("SSH 未连接")
+        raw = str(path or "").strip()
+        if not raw or "\x00" in raw:
+            raise ApiError("请填写远端文件路径（例如 sz /devinfo/xxx.json）")
+        try:
+            timeout = max(1.0, min(float(timeout or 60.0), 600.0))
+        except (TypeError, ValueError):
+            timeout = 60.0
+        q = "'" + raw.replace("'", "'\\''") + "'"
+
+        def _run(cmd: str, t: float) -> dict:
+            try:
+                return self.exec(sid, cmd, t, allow_readonly=True)
+            except ApiError as e:
+                if e.message == "已停止":
+                    raise
+                raise ApiError(f"命令下载失败：{e.message}") from None
+
+        # 1) 先问大小：既用于上限保护，也用于下载后长度校验
+        r_size = _run(f"wc -c < {q}", min(15.0, max(3.0, timeout)))
+        size_text = str(r_size.get("out") or "").strip().split()
+        if int(r_size.get("status") or 0) != 0 or not size_text or not size_text[0].isdigit():
+            detail = (str(r_size.get("err") or r_size.get("out") or "").strip() or "文件不存在或无权限")[:200]
+            raise ApiError(f"远端文件无法读取（{raw}）：{detail}")
+        size = int(size_text[0])
+        if size > MAX_EXEC_DOWNLOAD_BYTES:
+            raise ApiError(
+                f"文件过大（{size} 字节）：命令下载上限 {MAX_EXEC_DOWNLOAD_BYTES // (1024 * 1024)} MB，"
+                "请改用启用 SFTP 的方式下载"
+            )
+        # 2) base64 取回内容
+        r_b64 = _run(f"base64 < {q}", timeout)
+        if int(r_b64.get("status") or 0) != 0:
+            detail = (str(r_b64.get("err") or r_b64.get("out") or "").strip() or "设备可能不支持 base64 命令")[:200]
+            raise ApiError(f"远端 base64 读取失败（{raw}）：{detail}")
+        b64 = re.sub(r"\s+", "", str(r_b64.get("out") or ""))
+        try:
+            data = base64.b64decode(b64, validate=True) if b64 else b""
+        except Exception:
+            raise ApiError("远端 base64 输出无法解码（设备可能不支持 base64 命令或输出被截断）") from None
+        if len(data) != size:
+            raise ApiError(f"下载校验失败：远端声明 {size} 字节，实际取回 {len(data)} 字节（输出可能被截断）")
+        name = raw.rstrip("/").rsplit("/", 1)[-1] or "download.bin"
+        audit.log("ssh", "exec-download", target=raw[:200], new_value=f"{len(data)} bytes", ok=True,
+                  host=sess.host_label())
+        return name, data
 
     # ---------------- 交互式 shell ----------------
     def open_shell(self, sid: str, width: int = 80, height: int = 24):

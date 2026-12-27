@@ -11,7 +11,9 @@ import time
 import uuid
 
 from fastapi import APIRouter, Request, WebSocket
+from fastapi.responses import Response
 from starlette.websockets import WebSocketDisconnect
+from urllib.parse import quote
 
 from app.contract import ApiError
 from app.routers import common
@@ -55,6 +57,27 @@ async def ssh_disconnect(request: Request):
 async def ssh_exec(request: Request):
     b = await read_body(request)
     return await asyncio.to_thread(ssh.exec, b.get("session_id", ""), b.get("cmd", ""), b.get("timeout", 15))
+
+
+@router.post("/api/ssh/exec-download")
+async def ssh_exec_download(request: Request):
+    """命令通道下载（v1.1.23）：SFTP / ZMODEM 不可用时的纯读取兜底，返回二进制文件流。"""
+    b = await read_body(request)
+    timeout = b.get("timeout", 60)
+    try:
+        timeout = float(timeout or 60)
+    except (TypeError, ValueError):
+        timeout = 60.0
+    fname, data = await asyncio.to_thread(
+        ssh.exec_download, str(b.get("session_id") or ""), str(b.get("path") or ""), timeout
+    )
+    encoded = quote(fname, safe="")
+    headers = {
+        "Content-Disposition": f"attachment; filename=\"download.bin\"; filename*=UTF-8''{encoded}",
+        "Content-Length": str(len(data)),
+        "X-Filename": encoded,
+    }
+    return Response(content=data, media_type="application/octet-stream", headers=headers)
 
 
 @router.post("/api/ssh/encoding")

@@ -4,8 +4,10 @@
 仅用于本机自动化验证，支持：密码认证、exec、交互 shell、SFTP 文件操作。
 SFTP 根目录：./sftp_root（随脚本自动初始化）。
 """
+import base64
 import os
 import posixpath
+import re
 import shutil
 import socket
 import subprocess
@@ -233,6 +235,19 @@ class Server(paramiko.ServerInterface):
     def _exec(self, chan, command):
         try:
             cmd = command.decode("utf-8", "replace")
+            # v1.1.23：命令通道下载（终端 sz 接管）——在本机 mock 中用 wc -c / base64 模拟远端读取
+            m = re.match(r"^(wc -c|base64) < '([^']*)'$", cmd)
+            if m:
+                rel = m.group(2).lstrip("/")
+                local = os.path.abspath(os.path.join(ROOT, rel))
+                if not (local == ROOT or local.startswith(ROOT + os.sep)) or not os.path.isfile(local):
+                    chan.sendall(b"No such file or directory\n")
+                    chan.send_exit_status(1)
+                    return
+                data = open(local, "rb").read()
+                chan.sendall((f"{len(data)}\n").encode() if m.group(1) == "wc -c" else base64.b64encode(data))
+                chan.send_exit_status(0)
+                return
             r = subprocess.run(cmd, shell=True, capture_output=True, timeout=20, cwd=ROOT)
             if r.stdout:
                 chan.sendall(r.stdout)
@@ -290,6 +305,10 @@ class Server(paramiko.ServerInterface):
                         if buf:
                             buf = buf[:-1]
                             chan.sendall(b"\x08 \x08")
+                    elif ch == b"\x15":
+                        # v1.1.23：Ctrl+U 清行（终端 sz 接管后清掉 shell 行缓冲并重绘提示符）
+                        buf = b""
+                        chan.sendall(b"\r" + prompt)
                     elif ch == b"\x03":
                         buf = b""
                         chan.sendall(b"^C\r\n" + prompt)

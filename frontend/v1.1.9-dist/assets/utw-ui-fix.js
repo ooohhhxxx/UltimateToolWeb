@@ -2,7 +2,11 @@
  * 1) 设置页日志说明与 v1.1.15 起的 2MB 轮转 / 启动清理 实际行为对齐
  * 2) 关闭窗口行为说明与 v1.1.17 起的真实系统托盘实现对齐（保留「最小化到托盘」选项）
  * 3) 场景编排页注入「批量 / 循环」运行面板：变量集 dataset 批量运行、循环轮次/间隔/失败即停、
- *    停止、保存变量集到场景，并自绘运行状态与每次执行汇总（v1.1.21）
+ *    停止、保存变量集到场景，并自绘运行状态与每次执行汇总（v1.1.21）；未保存提示/「保存并运行」/
+ *    运行期禁用原运行按钮（v1.1.22）
+ * 4) SSH 终端接管 ZMODEM `sz <文件>`：不依赖 SFTP / ZMODEM，改走 POST /api/ssh/exec-download
+ *    （SSH 命令通道 wc + base64）直接下载到本机；相对路径按终端提示符里的当前目录解析；
+ *    SFTP 不可用（设备无 sftp-server）时在远程文件面板给出提示（v1.1.23）
  */
 (function () {
   function fixRows() {
@@ -467,6 +471,245 @@
     if (SC.open || SC.running) { scRenderStatus(); scRefreshButtons(); }
   }
 
+  /* ---------------------------------------------------------------------------
+   * 4) SSH 终端 `sz` 接管（v1.1.23）
+   *    背景：设备 sshd 没有 SFTP 子系统时（sftp_error: EOF during negotiation）SFTP 面板不可用；
+   *    很多嵌入式设备/Linux 习惯用 `sz 文件`（ZMODEM）下载，但 xterm 终端不实现 ZMODEM，表现为没反应。
+   *    做法：包装 WebSocket，在终端输入行按回车时识别 `sz [选项] <文件...>`，拦下这次回车并发送 Ctrl+U
+   *    清掉 shell 行缓冲，改调后端命令通道下载（wc -c + base64），再以 <a download> 保存。
+   * ------------------------------------------------------------------------- */
+  function utwStripAnsi(s) {
+    return String(s || "")
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+      .replace(/\x1b[()][A-Za-z0-9]/g, "");
+  }
+
+  function utwCwdFromText(tail) {
+    // 从终端输出尾部识别常见提示符里的绝对路径："/devinfo #"、"[root@host /devinfo]#"、"user@host:/devinfo$"
+    var clean = utwStripAnsi(tail).replace(/\r/g, "\n");
+    var lines = clean.split("\n");
+    for (var i = lines.length - 1, n = 0; i >= 0 && n < 10; i--, n++) {
+      var t = lines[i].replace(/\x08/g, "").trim();
+      if (!t) continue;
+      var m = t.match(/^(\/[^\s#$]*)\s+[#$](?:\s|$)/);
+      if (m) return m[1].replace(/\/+$/, "") || "/";
+      m = t.match(/^\[[^\]]*?\s+(\/[^\]]*?)\]\s*[#$](?:\s|$)/);
+      if (m) return m[1].replace(/\/+$/, "") || "/";
+      m = t.match(/^[^\s@]+@[^\s:%]+:(\/[^\s#$]*)\s*[#$](?:\s|$)/);
+      if (m) return m[1].replace(/\/+$/, "") || "/";
+    }
+    return "";
+  }
+
+  function utwSplitArgs(s) {
+    var out = [], cur = "", quote = "", has = false;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (quote) {
+        if (c === quote) { quote = ""; continue; }
+        if (c === "\\" && quote === '"' && i + 1 < s.length) { cur += s.charAt(++i); continue; }
+        cur += c;
+      } else if (c === "'" || c === '"') {
+        quote = c; has = true;
+      } else if (/\s/.test(c)) {
+        if (has || cur) { out.push(cur); cur = ""; has = false; }
+      } else if (c === "\\" && i + 1 < s.length) {
+        cur += s.charAt(++i); has = true;
+      } else {
+        cur += c;
+      }
+    }
+    if (quote) return null; // 引号未闭合：交给远端 shell 报错
+    if (has || cur) out.push(cur);
+    return out;
+  }
+
+  function utwMatchSz(line) {
+    var m = String(line || "").match(/^\s*sz(?:\s+(.*))?$/);
+    if (!m) return null;
+    var args = utwSplitArgs(m[1] || "");
+    if (!args) return null;
+    var files = [];
+    for (var i = 0; i < args.length; i++) {
+      var a = args[i];
+      if (!a || a.charAt(0) === "-") continue; // 跳过 -b / -e 等 ZMODEM 选项
+      files.push(a);
+    }
+    return files.length ? files : null; // 不带文件（如只用用法提示）放行给远端
+  }
+
+  function utwNormalizePath(p) {
+    var parts = String(p || "").split("/"), out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var seg = parts[i];
+      if (!seg || seg === ".") continue;
+      if (seg === "..") { if (out.length) out.pop(); continue; }
+      out.push(seg);
+    }
+    return "/" + out.join("/");
+  }
+
+  function utwSaveBlob(blob, name) {
+    var url = null;
+    try { url = URL.createObjectURL(blob); } catch (e) { return; }
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = name || "download.bin";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    try { a.click(); } catch (e) {}
+    setTimeout(function () {
+      try { document.body.removeChild(a); } catch (e) {}
+      try { URL.revokeObjectURL(url); } catch (e) {}
+    }, 2000);
+  }
+
+  function utwHandleSz(ws, files) {
+    var st = (ws && ws.__utwTerm) || {};
+    var cwd = utwCwdFromText(st.tail || "");
+    var sid = st.sessionId || "";
+    var queue = files.slice();
+    function next() {
+      if (!queue.length) return;
+      var p = queue.shift();
+      if (p === "~" || p.indexOf("~/") === 0) {
+        utwToast("请使用绝对路径（如 sz /devinfo/xxx.json）", "err");
+        setTimeout(next, 200);
+        return;
+      }
+      var abs = p;
+      if (p.charAt(0) !== "/") {
+        if (!cwd) {
+          utwToast("无法识别当前目录，请使用绝对路径（如 sz /devinfo/xxx.json）", "err");
+          setTimeout(next, 200);
+          return;
+        }
+        abs = utwNormalizePath(cwd.replace(/\/+$/, "") + "/" + p);
+      }
+      utwToast("已接管 sz → 命令通道下载：" + abs, "ok");
+      fetch("/api/ssh/exec-download", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sid, path: abs })
+      }).then(function (r) {
+        if (!r.ok) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            throw new Error(j.error || ("HTTP " + r.status));
+          });
+        }
+        var fn = r.headers.get("X-Filename") || "";
+        try { fn = decodeURIComponent(fn); } catch (e) {}
+        return r.blob().then(function (b) {
+          utwSaveBlob(b, fn || abs.split("/").pop() || "download.bin");
+          utwToast("已下载 " + (fn || "文件") + "（" + b.size + " 字节，命令通道）", "ok");
+        });
+      }).catch(function (e) {
+        utwToast("sz 下载失败：" + e.message, "err");
+      }).then(function () { setTimeout(next, 300); });
+    }
+    next();
+  }
+
+  function utwInstallSz() {
+    var Native = window.WebSocket;
+    if (!Native || (Native.prototype && Native.prototype.__utwSzSend)) return;
+    var origSend = Native.prototype.send;
+    var wrapped = function (data) {
+      var st = this && this.__utwTerm;
+      if (!st || typeof data !== "string" || !data) return origSend.call(this, data);
+      if (data.charAt(0) === "{") return origSend.call(this, data); // resize 等控制消息不参与行缓冲
+      var out = "";
+      for (var i = 0; i < data.length; i++) {
+        var ch = data.charAt(i);
+        if (ch === "\r" || ch === "\n") {
+          var line = st.line;
+          if (ch === "\r" && line) {
+            var files = utwMatchSz(line);
+            if (files) {
+              st.line = "";
+              out += "\x15"; // Ctrl+U：清掉远端 shell 行缓冲里已回显的 "sz ..."
+              try { utwHandleSz(this, files); } catch (e) {}
+              continue;
+            }
+            st.line = "";
+            out += ch;
+          } else {
+            st.line = "";
+            out += ch;
+          }
+        } else if (ch === "\x7f" || ch === "\b") {
+          if (st.line !== null && st.line.length) st.line = st.line.slice(0, -1);
+          out += ch;
+        } else if (ch === "\x15" || ch === "\x03") {
+          st.line = "";
+          out += ch;
+        } else if (ch === "\x1b" || ch < " ") {
+          st.line = null; // 方向键/历史/Tab 等：撤销追踪，放行远端处理
+          out += ch;
+        } else {
+          if (st.line !== null) st.line += ch;
+          out += ch;
+        }
+      }
+      if (out) origSend.call(this, out);
+    };
+    wrapped.__utwSzSend = true;
+    Native.prototype.send = wrapped;
+
+    function PatchedWS(url, protocols) {
+      var ws = protocols === undefined ? new Native(url) : new Native(url, protocols);
+      try {
+        if (String(url).indexOf("/api/ssh/terminal") >= 0) {
+          var m = String(url).match(/[?&]session_id=([^&]*)/);
+          var st = { line: "", tail: "", sessionId: m ? decodeURIComponent(m[1]) : "" };
+          ws.__utwTerm = st;
+          ws.addEventListener("message", function (ev) {
+            var d = ev.data;
+            if (typeof d === "string") st.tail = (st.tail + d).slice(-5000);
+            else if (typeof Blob !== "undefined" && d instanceof Blob) {
+              d.text().then(function (t) { st.tail = (st.tail + t).slice(-5000); }).catch(function () {});
+            } else if (typeof ArrayBuffer !== "undefined" && d instanceof ArrayBuffer) {
+              try { st.tail = (st.tail + new TextDecoder("utf-8").decode(new Uint8Array(d))).slice(-5000); } catch (e) {}
+            }
+          });
+        }
+      } catch (e) {}
+      return ws;
+    }
+    PatchedWS.prototype = Native.prototype;
+    var statics = ["CONNECTING", "OPEN", "CLOSING", "CLOSED"];
+    for (var i = 0; i < statics.length; i++) { try { PatchedWS[statics[i]] = Native[statics[i]]; } catch (e) {} }
+    window.WebSocket = PatchedWS;
+  }
+
+  function utwToast(msg, kind) {
+    if (typeof scToast === "function") scToast(msg, kind);
+  }
+
+  // SFTP 不可用时在远程文件面板给出 sz 兜底下载提示（v1.1.23）
+  function injectSshSzHint() {
+    var page = document.getElementById("page-ssh");
+    if (!page) return;
+    var files = page.querySelector(".card.files");
+    if (!files) return;
+    var existing = files.querySelector("#utw-sz-hint");
+    var txt = files.textContent || "";
+    if (existing) txt = txt.replace(existing.textContent || "", ""); // 排除提示自身文案，避免自匹配永不消失
+    if (txt.indexOf("SFTP 不可用") < 0 && txt.indexOf("当前会话未启用 SFTP") < 0) {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      return;
+    }
+    if (existing) return;
+    var d = document.createElement("div");
+    d.id = "utw-sz-hint";
+    d.style.cssText = "margin:8px 0;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);font-size:12px;line-height:1.6";
+    d.textContent = "SFTP 不可用也能下载：直接在终端输入 sz <文件>（如 sz /devinfo/xxx.json），工具会接管并经 SSH 命令通道取回文件（不依赖 SFTP / ZMODEM，上限 16MB）。";
+    var ref = files.children.length > 1 ? files.children[1] : null;
+    files.insertBefore(d, ref);
+  }
+
+  utwInstallSz();
+
   var pending = false;
   function schedule() {
     if (pending) return;
@@ -475,6 +718,7 @@
       pending = false;
       fixRows();
       injectScenarioPanel();
+      injectSshSzHint();
     }, 0);
   }
 
