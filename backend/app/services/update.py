@@ -32,13 +32,13 @@ DEFAULT_FEEDS = [
 ]
 MIRRORS = [
     "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/latest/UltimateToolWeb-Setup.exe",
-    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.26/UltimateToolWeb-Setup.exe",
+    "https://gitee.com/ooohhhxxx/tool-site-mirror/releases/download/v1.1.27/UltimateToolWeb-Setup.exe",
     "https://ooohhhxxx.github.io/tool-site-mirror/UltimateToolWeb-Setup.exe",
 ]
 DEFAULT_NOTES = (
-    "v1.1.26：终端 sz 下载修复——设备没有 base64 命令时改用 cat 流式读取，不再报 base64: not found；"
-    "有 SFTP / 文件通道时优先走文件通道；不带文件的 sz 给出用法提示，翻历史 / Tab 补全后仍能识别；"
-    "SSH 连接被断开后明确提示点击「重连」。"
+    "v1.1.27：Modbus 读写失败提示中文化——设备异常码（如 02 非法数据地址）翻译成中文说明与处理建议，"
+    "不再直接显示 pymodbus 英文异常；设备关闭连接时提示可能原因并自动重连；"
+    "快速读写地址栏新增换算提示（40001→0、30001→0）。"
 )
 # 安装包大小 / SHA256 以线上 version.json 清单为准（每次构建字节都可能不同，不在源码里写死，
 # 避免出现源码常量与实际发布包不一致；这两个默认值仅用于尚未成功拉取清单前的占位展示）。

@@ -1,6 +1,8 @@
-# UltimateToolWeb — 调试工具（v1.1.26 终端 sz 下载修复版）
+# UltimateToolWeb — 调试工具（v1.1.27 Modbus 报错提示优化版）
 
-> **当前发布版本：v1.1.26**（2026-12-27，终端 sz 下载修复版：修复部分设备（精简 BusyBox，没有 `base64` 命令）上终端 `sz` 下载报「base64: not found」或没有反应——命令通道下载改为 `wc -c` 探测大小 + `cat` 流式读取原始字节（`wc` 不可用时跳过），不再依赖远端 `base64`；会话已有文件通道（原生 SFTP 或 v1.1.25 的命令通道 ExecFS）时 `sz` 优先走文件通道、失败再回落 `cat`；终端接管增强：不带文件的 `sz` 直接给出用法提示（不再下发给设备，避免设备无 ZMODEM 时报错或卡住），用 ↑ 翻历史 / Home·End·Tab 等编辑键 / 括号粘贴后行缓冲追踪丢失时改从终端回显尾部识别，仍能接管；新增 SSH 死连接检测——传输层断开后会话列表显示未连接，执行命令 / 下载提示「SSH 连接已断开，请点击「重连」」，不再出现 paramiko「SSH session not active」。后端新增 `SSHManager.exec_bytes`、`session_alive`；tests/ui 的 SSH 模拟设备改为「有 wc/cat、无 base64」并新增无参 sz、Home 键、方向键历史等断言）。
+> **当前发布版本：v1.1.27**（2026-12-30，Modbus 报错提示优化版：Modbus 读取/写入失败不再直接弹出 pymodbus 英文原始异常——设备返回的异常码（01 非法功能、02 非法数据地址、03 非法数据值、04 从站设备故障、06 从站设备忙等）翻译成中文说明与处理建议（如异常码 02 提示「设备可能只有保持寄存器，请改用 03:读保持寄存器」）；设备/网络关闭连接时给出原因提示（地址越界、数量过大或不支持该功能码）并自动重连，重连失败则标记连接已断开；无响应/超时与连接失败也有明确中文提示；「快速读写」地址栏下方新增地址换算提示（协议地址从 0 开始：40001→0、30001→0），避免把 4xxxx 编号直接当地址填写。
+>
+> **v1.1.26**（2026-12-27，终端 sz 下载修复版：修复部分设备（精简 BusyBox，没有 `base64` 命令）上终端 `sz` 下载报「base64: not found」或没有反应——命令通道下载改为 `wc -c` 探测大小 + `cat` 流式读取原始字节（`wc` 不可用时跳过），不再依赖远端 `base64`；会话已有文件通道（原生 SFTP 或 v1.1.25 的命令通道 ExecFS）时 `sz` 优先走文件通道、失败再回落 `cat`；终端接管增强：不带文件的 `sz` 直接给出用法提示（不再下发给设备，避免设备无 ZMODEM 时报错或卡住），用 ↑ 翻历史 / Home·End·Tab 等编辑键 / 括号粘贴后行缓冲追踪丢失时改从终端回显尾部识别，仍能接管；新增 SSH 死连接检测——传输层断开后会话列表显示未连接，执行命令 / 下载提示「SSH 连接已断开，请点击「重连」」，不再出现 paramiko「SSH session not active」。后端新增 `SSHManager.exec_bytes`、`session_alive`；tests/ui 的 SSH 模拟设备改为「有 wc/cat、无 base64」并新增无参 sz、Home 键、方向键历史等断言）。
 >
 > **v1.1.25**（2026-12-27，无 SFTP 命令通道文件管理版：当设备没有可用的 SFTP 子系统（`open_sftp` 报 `EOF during negotiation` / `Channel closed.` 等）时，自动改用 SSH `exec` 命令通道（`ls`/`stat`/`cat`/`mv`/`rm`/`mkdir`/`rmdir`/`chmod`）驱动文件面板——列目录、进入/返回、新建目录、重命名、改权限、上传、下载（沿用下载路径/另存为）、打包下载与文本编辑保存全部照常可用；原生 SFTP 失败会重试一次再降级，`stat` 不可用时回退解析 `ls -la`；只读模式仍拦截全部写操作；会话接口新增 `sftp_mode`（`sftp` / `exec`）。新增 `services/exec_fs.py`；tests/ui 新增第 13 个模块「SSH 命令通道文件管理」与无 SFTP 模拟 sshd（端口 2223）。
 >
@@ -68,7 +70,7 @@ UltimateToolWeb/
       store.py               SQLite 存储层（kv / records / kb_custom / scenarios / http_history / scenario_runs / audit_logs）+ 默认设置
       data/                  内置数据：kb_builtin.json（13 条知识库）、http_templates.json（4 个 RCS 模板）
       services/              audit / ssh / exec_fs / modbus / s7 / serial_service / kb / http_client / scenario / update / update_sig / downloads / filedlg
-    tests/                   pytest（120 项，含接口契约 / 功能 / SQLite 存储 / 清单验签 / 下载保存位置 / 命令通道文件管理 / v1.1.15~v1.1.26 新能力，全部用假客户端或本地 mock，不依赖真实设备）
+    tests/                   pytest（139 项，含接口契约 / 功能 / SQLite 存储 / 清单验签 / 下载保存位置 / 命令通道文件管理 / v1.1.15~v1.1.27 新能力，全部用假客户端或本地 mock，不依赖真实设备）
   frontend/
     v1.1.9-dist/             原版 v1.1.9 前端构建产物（发布默认使用）
     src/                     自研 Vue3 界面（可选，默认不构建）

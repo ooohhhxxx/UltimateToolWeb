@@ -105,6 +105,23 @@ const { open, nav, shot, makeCheck, toasts, clearToasts , safeSave} = require('.
     pageTxt = await pg().innerText();
     c.check('02 读离散输入 @0×4 返回 1 0 1 0', pageTxt.includes('1 0 1 0'), pageTxt.slice(-200));
 
+    // 6.1 v1.1.27：地址换算提示 + 越界地址返回中文异常说明（不再直接抛 pymodbus 英文原文）
+    await fnSel.selectOption({ label: '04:读输入寄存器' });
+    await page.waitForTimeout(300);
+    const quickTxt = await quick.innerText();
+    const addrInp = quick.locator('input').nth(0);
+    c.check('快速读写显示地址换算提示（40001→0）', quickTxt.includes('40001') && quickTxt.includes('协议地址'), quickTxt.replace(/\n/g, ' ').slice(0, 140));
+    c.check('地址输入框带换算悬停提示', /40001→0/.test((await addrInp.getAttribute('title')) || ''), await addrInp.getAttribute('title'));
+    await addrInp.fill('40000');
+    await quick.locator('input').nth(1).fill('10');
+    await clearToasts(page);
+    await quick.locator('button', { hasText: '执行' }).click();
+    const tBadAddr = await waitToast('非法数据地址', 6000);
+    await page.waitForTimeout(400);
+    pageTxt = await pg().innerText();
+    c.check('越界地址提示设备异常码 02（中文说明）', !!tBadAddr && pageTxt.includes('异常码 02') && pageTxt.includes('03:读保持寄存器') && !pageTxt.includes('ExceptionResponse'), tBadAddr || pageTxt.slice(-300));
+    await shot(page, 'mb-t02b-error-friendly');
+
     // 7. 写保持寄存器 06（带确认）
     await fnSel.selectOption({ label: '06:写寄存器' });
     await page.waitForTimeout(300);

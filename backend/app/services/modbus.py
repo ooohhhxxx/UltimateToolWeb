@@ -23,6 +23,31 @@ MAX_REGS = 125
 MAX_BITS = 2000
 DISPLAY_MODES = ("dec", "hex", "signed")
 
+# 功能码中文名（错误提示用）
+KIND_LABELS = {
+    "holding": "读保持寄存器(03)",
+    "coil": "读线圈(01)",
+    "input": "读输入寄存器(04)",
+    "discrete": "读离散输入(02)",
+    "w_holding": "写寄存器(06)",
+    "w_coil": "写线圈(05)",
+}
+# Modbus 协议异常码 → (名称, 处理建议)
+EXC_CODES = {
+    1: ("非法功能", "设备不支持该功能码，请对照设备手册确认支持 01/02/03/04/05/06 中的哪些"),
+    2: ("非法数据地址", "地址超出设备范围或该类型寄存器不存在；若设备只有保持寄存器，请改用「03:读保持寄存器」"),
+    3: ("非法数据值", "写入值或数量超出设备允许范围"),
+    4: ("从站设备故障", "设备内部故障，请检查设备状态后重试"),
+    5: ("确认", "设备正在处理，请稍后重试"),
+    6: ("从站设备忙", "设备忙，请稍后重试"),
+    8: ("存储奇偶性差错", "设备存储校验异常"),
+    10: ("网关路径不可用", "网关路径不可用，请检查网关配置"),
+    11: ("网关目标设备响应失败", "网关未从目标设备获得响应，请检查站号与下游链路"),
+}
+ADDR_HINT = "若地址按 4xxxx/3xxxx 编号填写，请换算为协议地址（40001→0、30001→0）"
+_CONN_CLOSED = ("unexpectedly closed", "connection reset", "forcibly closed", "connection aborted", "broken pipe")
+_CONNECT_FAIL = ("cannot connect", "failed to connect", "connection refused", "not connected")
+
 
 class ModbusManager:
     def __init__(self):
@@ -121,7 +146,15 @@ class ModbusManager:
                         pass
                     raise RuntimeError("无法建立连接")
             except Exception as e:  # noqa: BLE001
-                msg = f"Modbus 连接失败：{e}"
+                raw = str(e) or e.__class__.__name__
+                where = (f"{cfg.get('host') or ''}:{cfg.get('port') or 502}" if mode == "tcp"
+                         else str(cfg.get("serial_port") or cfg.get("port") or ""))
+                if raw == "无法建立连接":
+                    msg = f"无法连接 {where}：请检查 IP/端口、设备电源与网络后重试"
+                elif raw.startswith(("缺少", "端口需", "数据位", "校验位", "停止位", "波特率", "连接模式")):
+                    msg = raw
+                else:
+                    msg = f"连接失败：{raw}"
                 audit.log("modbus", "connect", target=str(cfg.get("host") or cfg.get("serial_port") or ""),
                           ok=False, error=msg, host=f"{cfg.get('host', '')}:{cfg.get('port', '')}")
                 raise ApiError(msg) from None
@@ -164,12 +197,63 @@ class ModbusManager:
         return iv
 
     @staticmethod
-    def _check_response(resp) -> None:
+    def _fmt_exc_response(resp) -> str:
+        try:
+            code = int(getattr(resp, "exception_code", 0) or 0)
+        except (TypeError, ValueError):
+            code = 0
+        name, hint = EXC_CODES.get(code, ("未知异常", "请检查功能码、地址与设备手册"))
+        return f"设备返回异常码 {code:02d}（{name}）：{hint}"
+
+    @classmethod
+    def _check_response(cls, resp) -> None:
         if resp is None:
             raise RuntimeError("设备无响应")
         is_err = getattr(resp, "isError", None)
         if callable(is_err) and is_err():
+            if hasattr(resp, "exception_code"):
+                raise RuntimeError(cls._fmt_exc_response(resp))
             raise RuntimeError(f"设备返回异常：{resp}")
+
+    def _ensure_connected_locked(self, c) -> bool:
+        """设备关闭连接后确认链路：pymodbus 下次请求会自动重连，这里先试一次并同步连接状态。"""
+        if c is None:
+            return False
+        try:
+            if getattr(c, "connected", True):
+                return True
+        except Exception:  # noqa: BLE001
+            return True
+        try:
+            ok = bool(c.connect())
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            self._close_locked()
+        return ok
+
+    def _err_text_locked(self, c, e, action: str, kind: str, addr, count=None) -> str:
+        """把 pymodbus 底层异常翻译成中文提示；连接被断开时同步刷新连接状态（调用方需持有锁）。"""
+        raw = str(e) or e.__class__.__name__
+        low = raw.lower()
+        prefix = f"Modbus {action}失败："
+        if raw.startswith("设备返回异常码"):
+            return prefix + raw
+        closed = any(k in low for k in _CONN_CLOSED)
+        if closed or any(k in low for k in _CONNECT_FAIL):
+            host = self.host_label()
+            if self._ensure_connected_locked(c):
+                if not closed:
+                    return prefix + "连接被设备断开后已自动重连，请重试"
+                label = KIND_LABELS.get(kind, kind)
+                where = f"{label} @{addr}" + (f" × {count}" if count else "")
+                extra = f"；{ADDR_HINT}" if isinstance(addr, int) and addr >= 10000 else ""
+                return (f"{prefix}设备关闭了连接（{where} 可能超出设备支持范围：地址越界、数量过大"
+                        f"或设备不支持该功能码），已自动重连{extra}")
+            return f"Modbus 连接已断开：无法重新连接 {host}，请检查设备与网络后重新连接"
+        if "no response" in low or "timed out" in low or "timeout" in low or isinstance(e, TimeoutError):
+            return prefix + "设备无响应（已重试）：请检查站号、地址/数量是否在设备范围内，以及网络与超时设置"
+        return prefix + raw
 
     def _client_or_raise(self):
         c = self._client
@@ -215,13 +299,16 @@ class ModbusManager:
                 unit_id = 1
             with self._lock:
                 c = self._client_or_raise()
-                values = self._read_raw(c, kind, addr, count, unit_id)
+                try:
+                    values = self._read_raw(c, kind, addr, count, unit_id)
+                except Exception as e:  # noqa: BLE001
+                    raise ApiError(self._err_text_locked(c, e, "读取", kind, addr, count)) from None
             return {"values": values}
         except ApiError:
             raise
         except Exception as e:  # noqa: BLE001
             msg = str(e) or e.__class__.__name__
-            if msg == "Modbus 未连接":
+            if msg == "Modbus 未连接" or msg.startswith(("地址", "读取数量", "单次最多")):
                 raise ApiError(msg) from None
             raise ApiError(f"Modbus 读取失败：{msg}") from None
 
@@ -301,7 +388,10 @@ class ModbusManager:
             elif msg.startswith("寄存器值") or msg.startswith("地址"):
                 err = msg
             else:
-                err = f"Modbus 写入失败：{msg}"
+                with self._lock:
+                    c = self._client
+                    err = (self._err_text_locked(c, e, "写入", "w_" + kind, addr) if c is not None
+                           else f"Modbus 写入失败：{msg}")
             audit.log("modbus", "write", target=target, old_value=old_text, new_value=new_text,
                       ok=False, error=err, host=host)
             raise ApiError(err) from None

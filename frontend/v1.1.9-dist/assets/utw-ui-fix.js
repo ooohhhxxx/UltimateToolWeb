@@ -10,6 +10,8 @@
  *    粘贴后仍能识别）
  * 5) 下载保存位置（v1.1.24）：移除 SFTP 不可用提示条；设置页注入「下载路径」行（留空 = 每次弹「另存为」，
  *    填目录 = 直接保存且同名自动改名）；SFTP 单文件/打包与终端 sz 下载统一按此规则保存
+ * 6) Modbus 快速读写地址提示（v1.1.27）：地址是协议地址（从 0 开始），手册上的 4xxxx/3xxxx 编号需换算
+ *    （40001→0、30001→0）；在「快速读写」卡片下方注入说明并给地址输入框加悬停提示
  */
 (function () {
   function fixRows() {
@@ -881,6 +883,40 @@
     dlLoad(true);
   }
 
+  /* ---------------------------------------------------------------------------
+   * 6) Modbus 快速读写地址提示（v1.1.27）：输入框填的是协议地址（从 0 开始），
+   *    设备手册上的 4xxxx / 3xxxx 编号需要换算（40001→0、30001→0），避免把 40000 直接当地址
+   * ------------------------------------------------------------------------- */
+  function injectModbusHint() {
+    var page = document.getElementById("page-modbus");
+    if (!page) return;
+    var cards = page.querySelectorAll(".card");
+    for (var i = 0; i < cards.length; i++) {
+      var hd = cards[i].querySelector(".card-hd");
+      if (!hd || hd.textContent.trim() !== "快速读写") continue;
+      var row = cards[i].querySelector(".card-bd.row");
+      if (!row) return;
+      if (!row.querySelector("#utw-mb-addr-hint")) {
+        var hint = document.createElement("div");
+        hint.id = "utw-mb-addr-hint";
+        hint.style.cssText = "flex-basis:100%;font-size:12px;color:var(--muted);line-height:1.5";
+        hint.textContent = "地址填协议地址，从 0 开始：手册上的 4xxxx / 3xxxx 编号需换算（40001 → 0，30001 → 0）";
+        row.appendChild(hint);
+      }
+      var labels = row.querySelectorAll("label.fld");
+      for (var j = 0; j < labels.length; j++) {
+        if (labels[j].textContent.replace(/\s+/g, "").indexOf("地址") !== 0) continue;
+        var inp = labels[j].querySelector("input");
+        if (inp) {
+          inp.title = "协议地址，从 0 开始；4xxxx / 3xxxx 编号请换算（40001→0，30001→0）";
+          if (!inp.placeholder) inp.placeholder = "0 起";
+        }
+        break;
+      }
+      return;
+    }
+  }
+
   window.addEventListener("utweb:config-imported", function () {
     DL.loaded = false; DL.loading = false; dlLoad(true);
   });
@@ -896,6 +932,7 @@
       fixRows();
       injectScenarioPanel();
       injectDownloadSettings();
+      injectModbusHint();
     }, 0);
   }
 
